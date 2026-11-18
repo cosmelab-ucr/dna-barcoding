@@ -24,7 +24,7 @@ Institution       University of California, Riverside
 Course            ENTM201L, Molecular Biology Laboratory
 Users             No coding experience needed
 Where it runs     GitHub Codespaces (nothing to install)
-Instructor        Luciano Cosme, Department of Entomology
+Instructor        Luciano Veiga Cosme, Department of Entomology
 ```
 
 | Step | Command | What you learn | Reading |
@@ -453,7 +453,7 @@ After the five steps, you will be able to:
 
 <div align="center">
 
-**Instructor**: Luciano Cosme | Department of Entomology | UC Riverside
+**Instructor**: Luciano Veiga Cosme | Department of Entomology | UC Riverside
 
 ![UCR Entomology](https://img.shields.io/badge/UCR-Entomology-FFB81C?style=flat-square&labelColor=282a36)
 
