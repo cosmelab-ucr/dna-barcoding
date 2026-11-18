@@ -1,6 +1,6 @@
 {
   "name": "DNA Barcoding Analysis",
-  "image": "cosmelab/dna-barcoding-analysis:latest",
+  "image": "ghcr.io/cosmelab/dna-barcoding-analysis:latest",
 
   "workspaceFolder": "/workspace",
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
@@ -10,7 +10,6 @@
       "extensions": [
         "ms-python.python",
         "ms-python.vscode-pylance",
-        "ms-azuretools.vscode-docker",
         "yzhang.markdown-all-in-one",
         "DavidAnson.vscode-markdownlint",
         "ms-vscode.live-server"
@@ -37,15 +36,11 @@
     }
   },
 
-  "postCreateCommand": "echo '🧬 DNA Barcoding container ready! Run ./tutorial-cs.sh to get started.'",
+  "postCreateCommand": "echo '🧬 DNA Barcoding container ready! Run ./run-analysis.sh qc to start.'",
 
-  "postStartCommand": "echo '\n=== GitHub Codespaces Quick Start ===\n1. Run: ./tutorial-cs.sh\n2. Run: ./run-analysis-cs.sh\n3. View HTML reports: Right-click .html file → Open with Live Server\n4. Answer questions: python3 answer_assignment.py\n5. Submit: git add . && git commit -m \"Complete\" && git push\n\nTip: Type zsh for a colorful terminal!\n'",
+  "postStartCommand": "echo '\n=== GitHub Codespaces Quick Start ===\nRun: ./run-analysis.sh qc to start\nView HTML reports: Right-click .html file → Open with Live Server\n'",
 
   "remoteUser": "root",
-
-  "mounts": [
-    "source=${localWorkspaceFolder}/results,target=/workspace/results,type=bind"
-  ],
 
   "features": {
     "ghcr.io/devcontainers/features/git:1": {}
