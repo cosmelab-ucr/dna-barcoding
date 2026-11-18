@@ -58,7 +58,7 @@ CATTGGTCAACAAATCATAAAGATATTGGAACTTTATATTTCATTTTTGGAGTATGATCTGGAATAGTCGGAACTTCTCT
 ## How This File Was Made
 
 1. The accessions in Tables 2 and 3 of Hoque et al. 2022 were downloaded from GenBank.
-2. Each sequence was trimmed to the region between the AUCOS primers, the same region your reads cover.
+2. Where both AUCOS primers were found in a sequence, it was trimmed to the region between them, the same region your reads cover. Where they were not found, a sequence of 640 to 800 bases was kept as downloaded and a longer one was cut to its first 750 bases (the 2025 trimming script, `trim_references_to_barcode.py`).
 3. Each header was set to the organism named in its own GenBank record, and an accession that appeared more than once was kept once.
 
 ## Usage
