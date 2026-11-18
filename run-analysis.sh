@@ -1,133 +1,101 @@
 #!/bin/bash
-# DNA Barcoding Analysis - Simple Workflow (Codespaces Version)
-# Copy your .ab1 files to data/student_sequences/ then run this script
+# DNA Barcoding Analysis - one command per step (GitHub Codespaces)
+#
+#   ./run-analysis.sh qc          Step 1: quality control and trimming
+#   ./run-analysis.sh frame       Step 2: reading frame and stop codons
+#   ./run-analysis.sh consensus   Step 3: forward + reverse into one sequence
+#   ./run-analysis.sh align       Step 4: align with the reference sequences (MAFFT)
+#   ./run-analysis.sh blast       Step 5: species identification (BLAST)
+#   ./run-analysis.sh             all five steps in this order
 
 set -e
 
 # Suppress Python deprecation warnings (BioPython pairwise2)
 export PYTHONWARNINGS="ignore::DeprecationWarning"
 
-OUTPUT_DIR="results/my_analysis"
+READS="data/class_reads"
+OUTPUT_DIR="results"
+REFERENCES="data/reference_sequences/socal_mosquitoes.fasta"
 
-# Create output directories automatically
-mkdir -p results/my_analysis/{01_qc,02_consensus,03_alignment,04_phylogeny,05_blast}
-mkdir -p results/lab_analysis
+# Stop with one sentence when the input of a step is missing
+need() {
+  if [ ! -s "$1" ]; then
+    echo "✗ $2 not found. Run ./run-analysis.sh $3 first."
+    exit 1
+  fi
+}
 
-# Start logging
-LOG_FILE="results/my_analysis/student.log"
-exec > >(tee "$LOG_FILE") 2>&1
-echo "=== Student Analysis Pipeline Started ==="
-echo "☁️  Environment: GitHub Codespaces"
-echo "📝 Log file: $LOG_FILE"
-echo ""
+step_qc() {
+  python3 modules/show_welcome.py --step 1
+  mkdir -p "$OUTPUT_DIR/qc"
+  python3 modules/quality_control/qc_chromatograms.py \
+    "$READS/" \
+    "$OUTPUT_DIR/qc/" \
+    --trace-examples data/trace_examples.tsv
+  echo "✓ Step 1 complete! Report: $OUTPUT_DIR/qc/qc_report.html"
+}
 
-# Show beautiful welcome banner using Rich
-python3 modules/show_welcome.py --welcome --mode analysis
+step_frame() {
+  need "$OUTPUT_DIR/qc/passed_sequences.fasta" "Passed reads" qc
+  python3 modules/show_welcome.py --step 2
+  mkdir -p "$OUTPUT_DIR/frame"
+  python3 modules/reading_frame/check_frame.py \
+    "$OUTPUT_DIR/qc/passed_sequences.fasta" \
+    "$OUTPUT_DIR/frame/"
+  echo "✓ Step 2 complete! Report: $OUTPUT_DIR/frame/frame_report.html"
+}
 
-echo ""
-echo "REQUIREMENTS:"
-echo "  1. Your .ab1 files must be in: data/student_sequences/"
-echo "  2. You must have completed the tutorial first: ./tutorial-cs.sh"
-echo ""
-echo "Starting analysis..."
+step_consensus() {
+  need "$OUTPUT_DIR/qc/passed_sequences.fasta" "Passed reads" qc
+  python3 modules/show_welcome.py --step 3
+  mkdir -p "$OUTPUT_DIR/consensus"
+  python3 -W ignore::DeprecationWarning modules/consensus/create_consensus.py \
+    "$OUTPUT_DIR/qc/passed_sequences.fasta" \
+    "$OUTPUT_DIR/consensus/" \
+    --pairs-only
+  echo "✓ Step 3 complete! Report: $OUTPUT_DIR/consensus/consensus_report.html"
+}
 
-# Show Step 1 banner
-python3 modules/show_welcome.py --step 1
+step_align() {
+  need "$OUTPUT_DIR/consensus/consensus_sequences.fasta" "Consensus sequences" consensus
+  python3 modules/show_welcome.py --step 4
+  mkdir -p "$OUTPUT_DIR/alignment"
+  python3 modules/alignment/align_sequences.py \
+    "$OUTPUT_DIR/consensus/consensus_sequences.fasta" \
+    "$OUTPUT_DIR/alignment/" \
+    --references "$REFERENCES"
+  echo "✓ Step 4 complete! Report: $OUTPUT_DIR/alignment/alignment_report.html"
+}
 
-python3 modules/01_quality_control/qc_chromatograms.py \
-  data/student_sequences/ \
-  $OUTPUT_DIR/01_qc/
+step_blast() {
+  need "$OUTPUT_DIR/consensus/consensus_sequences.fasta" "Consensus sequences" consensus
+  python3 modules/show_welcome.py --step 5
+  mkdir -p "$OUTPUT_DIR/blast"
+  python3 modules/identification/identify_species.py \
+    "$OUTPUT_DIR/consensus/consensus_sequences.fasta" \
+    "$OUTPUT_DIR/blast/"
+  echo "✓ Step 5 complete! Report: $OUTPUT_DIR/blast/blast_report.html"
+}
 
-echo "✓ Step 1 complete!"
-
-# Show Step 2 banner
-python3 modules/show_welcome.py --step 2
-
-python3 -W ignore::DeprecationWarning modules/02_consensus/create_consensus.py \
-  $OUTPUT_DIR/01_qc/passed_sequences.fasta \
-  $OUTPUT_DIR/02_consensus/ \
-  --pairs-only 2>&1 | grep -v "BiopythonDeprecationWarning\|Bio.pairwise2\|warnings.warn"
-
-echo "✓ Step 2 complete!"
-
-# Show Step 3 banner
-python3 modules/show_welcome.py --step 3
-
-cat $OUTPUT_DIR/02_consensus/consensus_sequences.fasta \
-    data/reference_sequences/socal_mosquitoes.fasta \
-    > $OUTPUT_DIR/02_consensus/combined_with_references.fasta
-
-NUM_SEQS=$(grep -c "^>" $OUTPUT_DIR/02_consensus/combined_with_references.fasta)
-echo "Combined $NUM_SEQS sequences (your samples + references)"
-
-echo "✓ Step 3 complete!"
-
-# Show Step 4 banner
-python3 modules/show_welcome.py --step 4
-
-echo ""
-
-# Alignment
-python3 modules/03_alignment/align_sequences.py \
-  $OUTPUT_DIR/02_consensus/combined_with_references.fasta \
-  $OUTPUT_DIR/03_alignment/
-
-echo ""
-# Tree
-python3 modules/04_phylogeny/build_tree.py \
-  $OUTPUT_DIR/03_alignment/aligned_sequences.fasta \
-  $OUTPUT_DIR/04_phylogeny/
-
-echo "✓ Step 4 complete!"
-
-# Show Step 5 banner
-python3 modules/show_welcome.py --step 5
-
-python3 modules/05_identification/identify_species.py \
-  $OUTPUT_DIR/02_consensus/consensus_sequences.fasta \
-  $OUTPUT_DIR/05_blast/
-
-echo "✓ Step 5 complete!"
-
-# Show Step 6 banner
-python3 modules/show_welcome.py --step 6
-
-echo "Generating lab analysis report (extraction, PCR, sequencing results)..."
-echo ""
-
-cd modules/06_lab_data_analysis
-python3 plot_extraction.py && \
-python3 plot_quality.py && \
-python3 plot_pcr.py && \
-python3 plot_sequencing.py && \
-python3 plot_teams.py && \
-python3 generate_report.py
-cd ../..
-
-echo "✓ Step 6 complete!"
-
-# Show completion banner using Rich
-python3 modules/show_welcome.py --complete
-
-echo ""
-echo "Your results are in: $OUTPUT_DIR/"
-echo ""
-echo "  01_qc/          - Quality control report"
-echo "  02_consensus/   - Consensus sequences"
-echo "  03_alignment/   - Sequence alignment"
-echo "  04_phylogeny/   - Phylogenetic tree"
-echo "  05_blast/       - Species identification"
-echo ""
-echo "Lab analysis report: results/lab_analysis/"
-echo ""
-echo "Open these files:"
-echo "  • $OUTPUT_DIR/01_qc/qc_report.html"
-echo "  • $OUTPUT_DIR/04_phylogeny/tree.png"
-echo "  • $OUTPUT_DIR/05_blast/identification_report.html"
-echo "  • results/lab_analysis/lab_report.html"
-echo ""
-echo "=== Student Analysis Pipeline Completed ==="
-
-# Clean ANSI color codes from log file for readability in text editors
-sed 's/\x1b\[[0-9;]*m//g' "$LOG_FILE" > "${LOG_FILE}.clean" && mv "${LOG_FILE}.clean" "$LOG_FILE"
-echo "Log saved to: $LOG_FILE"
+case "${1:-all}" in
+  qc) step_qc ;;
+  frame) step_frame ;;
+  consensus) step_consensus ;;
+  align) step_align ;;
+  blast) step_blast ;;
+  all)
+    # Show beautiful welcome banner using Rich
+    python3 modules/show_welcome.py --welcome
+    step_qc
+    step_frame
+    step_consensus
+    step_align
+    step_blast
+    # Show completion banner using Rich
+    python3 modules/show_welcome.py --complete
+    ;;
+  *)
+    echo "✗ Unknown step: $1. Use one of: qc, frame, consensus, align, blast (or nothing for all five)."
+    exit 1
+    ;;
+esac
