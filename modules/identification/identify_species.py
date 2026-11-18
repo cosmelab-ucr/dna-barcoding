@@ -57,8 +57,12 @@ RANKING_NOTE = "BLAST ranks hits by score, so read every hit, not only the first
 NCBI_WAIT_SECONDS = 300
 
 
+class NCBINoAnswer(Exception):
+    """Not an OSError, so socket connection retries cannot swallow it"""
+
+
 def _no_answer(signum, frame):
-    raise TimeoutError(f"NCBI BLAST did not answer within {NCBI_WAIT_SECONDS} seconds")
+    raise NCBINoAnswer(f"NCBI BLAST did not answer within {NCBI_WAIT_SECONDS} seconds")
 
 
 def blast_sequence(sequence, seq_id, show_progress=True, xml_file=None, saved_dir=None):
