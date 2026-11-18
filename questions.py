@@ -1,29 +1,26 @@
 #!/usr/bin/env python3
 """
-Interactive Assignment - DNA Barcoding Analysis
+Questions - DNA Barcoding Analysis
 
-A LEARNING-focused assignment that validates your understanding.
-Uses the class dataset - everyone has the same correct answers!
+Asks questions about the five steps (qc, frame, consensus, align, blast),
+one at a time, and shows the explanation after each answer.
 
-Features:
-- Retry mechanism (max 3 attempts per question)
-- Progressive hints that get more specific
-- Immediate feedback with explanations
-- Beautiful Rich terminal UI
+- Choice questions say whether your answer matched.
+- Questions about your own results are open: look in your report and
+  compare with the explanation. Your numbers are your own.
+- Writes no file.
 """
 
-import json
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 try:
+    from rich import box
     from rich.console import Console
     from rich.panel import Panel
-    from rich.table import Table
-    from rich.text import Text
-    from rich.prompt import Prompt, IntPrompt
-    from rich import box
+    from rich.prompt import Prompt
+
     RICH_AVAILABLE = True
 except ImportError:
     RICH_AVAILABLE = False
@@ -33,59 +30,245 @@ console = Console() if RICH_AVAILABLE else None
 
 
 # ============================================================================
-# ANSWER KEY - Everyone analyzes the same class data
+# QUESTIONS, grouped by step. A question with "options" is a choice question
+# ("correct" is the 1-based number of the right option). A question without
+# "options" is open: it depends on your own results, so the explanation says
+# where in the report to look.
 # ============================================================================
-ANSWER_KEY = {
-    'q1a_sequences_passed': {
-        'correct': ['12'],
-        'hints': [
-            "Look at the QC report summary at the top",
-            "Count the sequences in the 'Passed QC' section",
-            "The answer is between 10-15"
+STEPS = [
+    {
+        "title": "STEP 1 of 5: Quality Control",
+        "report": "results/qc/qc_report.html",
+        "command": "./run-analysis.sh qc",
+        "questions": [
+            {
+                "text": "In this program, when does a read FAIL quality control?",
+                "options": [
+                    "Its average quality is below 20, or fewer than 80% of its bases reach quality 20",
+                    "Its file name does not contain F or R",
+                    "It is shorter than the reference sequence",
+                ],
+                "correct": 1,
+                "explanation": (
+                    "These are this program's settings (qc_chromatograms.py): a read fails if its "
+                    "average quality is below 20, or if fewer than 80% of its bases reach quality 20. "
+                    "Quality 20 means about 1 chance in 100 that a base call is wrong."
+                ),
+            },
+            {
+                "text": "Why are the ends of a read trimmed before it is used?",
+                "options": [
+                    "The ends of a Sanger read have the lowest quality, so their base calls are the least reliable",
+                    "The ends always contain the primer, which must be removed",
+                    "Short sequences run faster in BLAST",
+                ],
+                "correct": 1,
+                "explanation": (
+                    "Quality falls at the start and the end of a Sanger read. This program trims "
+                    "the ends with a sliding window of 10 bases, so low quality ends do not "
+                    "carry errors into the later steps."
+                ),
+            },
+            {
+                "text": "How many reads PASSED quality control?",
+                "explanation": (
+                    "This depends on your own data. Open the report and look at the summary at the "
+                    "top and at the list of reads that passed. Reads that failed are listed with "
+                    "the reason."
+                ),
+            },
+            {
+                "text": "How many samples had BOTH the forward (F) and the reverse (R) read pass?",
+                "explanation": (
+                    "This depends on your own data. In the report, find the samples that appear "
+                    "with both an F and an R read in the passed list. Only these samples can go on "
+                    "to the consensus step."
+                ),
+            },
+            {
+                "text": "Why is it useful to have both a forward and a reverse read of the same sample?",
+                "explanation": (
+                    "The two reads start from opposite ends, so each one is most reliable where the "
+                    "other is weakest. Where they overlap, every base is read twice, and a base "
+                    "that is different in the two reads shows where an error may be."
+                ),
+            },
         ],
-        'explanation': "12 out of 30 sequences passed our quality thresholds (Q20 average, 400+ good bases)."
     },
-    'q1b_pairs_passed': {
-        'correct': ['4'],
-        'hints': [
-            "A pair means BOTH forward (F) AND reverse (R) passed",
-            "Look for samples where you see both F and R in the passed list",
-            "Count: AT-HV1, AT-HV3, AT-JM2, AT-WL2"
+    {
+        "title": "STEP 2 of 5: Reading Frame and Stop Codons",
+        "report": "results/frame/frame_report.html",
+        "command": "./run-analysis.sh frame",
+        "questions": [
+            {
+                "text": "A COI read comes from a protein coding gene. What should you see when you translate it?",
+                "options": [
+                    "One of the three frames reads through with no stop codon",
+                    "A stop codon in every frame, spread evenly",
+                    "No amino acids at all, because COI is not translated",
+                ],
+                "correct": 1,
+                "explanation": (
+                    "COI codes for a protein, so a good read has one frame that reads through with "
+                    "no stop codon. This program translates with the invertebrate mitochondrial "
+                    "code (NCBI table 5), where only TAA and TAG are stop codons and TGA codes for "
+                    "tryptophan. The report marks stops in red."
+                ),
+            },
+            {
+                "text": "A read has a stop codon in every frame. What may this mean?",
+                "options": [
+                    "A read error (for example a missing or extra base), or a NUMT",
+                    "The sample is a mosquito",
+                    "The read passed quality control, so it is always correct",
+                ],
+                "correct": 1,
+                "explanation": (
+                    "A stop codon in every frame may be a read error that shifts the frame, or a "
+                    "NUMT: a nuclear copy of the mitochondrial gene, which can collect changes "
+                    "that the working mitochondrial copy does not. Look at the reads flagged in "
+                    "the report before you trust them."
+                ),
+            },
+            {
+                "text": "Which frame had no stop codon for your reads? Do all your reads agree?",
+                "explanation": (
+                    "This depends on your own data. The report shows each read in threes with the "
+                    "amino acids under it. Reads that are on the same strand and cover the same "
+                    "gene region should use a matching frame."
+                ),
+            },
         ],
-        'explanation': "Only 4 samples had complete F+R pairs. This is why consensus sequences are so valuable - they require both reads!"
     },
-    'num_samples': {
-        'correct': ['4'],
-        'hints': [
-            "This should match the number of pairs that passed QC",
-            "Count the rows in the BLAST results table",
-            "Each consensus sequence = one BLAST result"
+    {
+        "title": "STEP 3 of 5: Consensus",
+        "report": "results/consensus/consensus_report.html",
+        "command": "./run-analysis.sh consensus",
+        "questions": [
+            {
+                "text": "Why is the reverse read turned into its reverse complement before it is combined with the forward read?",
+                "options": [
+                    "The reverse read is read from the other strand, so it must be flipped to run the same way as the forward read",
+                    "To make the reverse read shorter",
+                    "To change the species it matches",
+                ],
+                "correct": 1,
+                "explanation": (
+                    "The reverse primer reads the opposite strand, backwards. The reverse "
+                    "complement puts it on the same strand and in the same direction as the "
+                    "forward read, so the two reads can be lined up and combined into one "
+                    "consensus sequence."
+                ),
+            },
+            {
+                "text": "How many consensus sequences were made?",
+                "explanation": (
+                    "This depends on your own data. Open the report and count the consensus "
+                    "sequences. Each one is made from one sample with a forward and a reverse "
+                    "read that passed, so it should match your answer about pairs in step 1."
+                ),
+            },
         ],
-        'explanation': "4 consensus sequences were created from the 4 complete F+R pairs."
-    }
-}
+    },
+    {
+        "title": "STEP 4 of 5: Alignment",
+        "report": "results/alignment/alignment_report.html",
+        "command": "./run-analysis.sh align",
+        "questions": [
+            {
+                "text": "What does a multiple sequence alignment do?",
+                "options": [
+                    "It puts the matching positions of different sequences in the same column, using gaps where bases are missing",
+                    "It joins all the sequences end to end into one long sequence",
+                    "It removes every position where the sequences differ",
+                ],
+                "correct": 1,
+                "explanation": (
+                    "An alignment lines up the positions that descend from the same position in a "
+                    "common ancestor, so you can compare them column by column. A gap (-) marks a "
+                    "place where one sequence has a base that another does not."
+                ),
+            },
+            {
+                "text": "Look at the alignment. Where do your sequences differ, and where are they identical?",
+                "explanation": (
+                    "This depends on your own data. In the report, find columns where all "
+                    "sequences have the same base and columns where they differ. Sequences from "
+                    "the same species should differ in few columns; more differences point to "
+                    "different species."
+                ),
+            },
+        ],
+    },
+    {
+        "title": "STEP 5 of 5: BLAST Identification",
+        "report": "results/blast/blast_report.html",
+        "command": "./run-analysis.sh blast",
+        "questions": [
+            {
+                "text": "What does the percent identity of a BLAST hit tell you?",
+                "options": [
+                    "How many of the aligned bases are the same in your sequence and the database sequence",
+                    "How confident BLAST is that the database label is correct",
+                    "How many sequences are in the database",
+                ],
+                "correct": 1,
+                "explanation": (
+                    "Percent identity is the share of aligned bases that are the same in your "
+                    "sequence and the hit. It says how similar the two sequences are, not whether "
+                    "the label on the database sequence is correct. Also look at how much of your "
+                    "sequence is covered by the alignment."
+                ),
+            },
+            {
+                "text": "For one of your consensus sequences: what is the species of the top BLAST hit, and its percent identity?",
+                "explanation": (
+                    "This depends on your own data. Find the sample in the report and read the "
+                    "top hit and its percent identity. Look at the next hits too: if several "
+                    "species match about equally well, the barcode alone does not decide."
+                ),
+            },
+            {
+                "text": "How confident are you in the identifications?",
+                "explanation": (
+                    "Use what the report shows: the percent identity, the coverage, and whether "
+                    "the top hits agree on one species. A hit is only as good as the database "
+                    "behind it, so say what would make you more or less sure."
+                ),
+            },
+        ],
+    },
+]
 
 
 def print_header():
-    """Print beautiful welcome header."""
+    """Print welcome header."""
     if RICH_AVAILABLE:
         console.print()
-        console.print(Panel.fit(
-            "[bold cyan]DNA BARCODING ASSIGNMENT[/]\n"
-            "[dim]Interactive Learning Experience[/]",
-            border_style="cyan",
-            box=box.DOUBLE
-        ))
+        console.print(
+            Panel.fit(
+                "[bold cyan]DNA BARCODING QUESTIONS[/]\n"
+                "[dim]Interactive Learning Experience[/]",
+                border_style="cyan",
+                box=box.DOUBLE,
+            )
+        )
         console.print()
-        console.print("[green]This is a LEARNING tool![/] You can retry questions if you get them wrong.")
-        console.print("Everyone analyzes the [bold]same class data[/], so we can validate your answers.\n")
+        console.print(
+            "[green]This is a LEARNING tool![/] "
+            "After each answer you see the explanation."
+        )
+        console.print(
+            "Questions about your own results are open: look in your report. "
+            "Nothing is saved.\n"
+        )
         console.print("[dim]Tip: Keep your HTML reports open in a browser tab.[/]\n")
     else:
         print("\n" + "=" * 60)
-        print("DNA BARCODING ASSIGNMENT")
+        print("DNA BARCODING QUESTIONS")
         print("Interactive Learning Experience")
         print("=" * 60)
-        print("\nThis is a LEARNING tool! You can retry questions.")
+        print("\nAfter each answer you see the explanation. Nothing is saved.")
         print()
 
 
@@ -105,352 +288,114 @@ def print_section(title: str, subtitle: str = ""):
         print("=" * 60 + "\n")
 
 
-def print_success(message: str):
-    """Print success message."""
-    if RICH_AVAILABLE:
-        console.print(f"[bold green]Correct![/] {message}")
+def print_result(matched: Optional[bool], explanation: str):
+    """Show whether the answer matched, then the explanation."""
+    if matched is True:
+        label = "[bold green]Correct![/]"
+        plain = "Correct!"
+    elif matched is False:
+        label = "[bold red]Not quite.[/]"
+        plain = "Not quite."
     else:
-        print(f"Correct! {message}")
+        label = "[bold cyan]Compare with your report.[/]"
+        plain = "Compare with your report."
 
-
-def print_error(message: str, hint: str = ""):
-    """Print error message with hint."""
     if RICH_AVAILABLE:
-        console.print(f"[bold red]Not quite.[/] {message}")
-        if hint:
-            console.print(f"[yellow]Hint:[/] {hint}")
+        console.print(label)
+        console.print(
+            Panel(
+                explanation,
+                title="[yellow]Explanation[/]",
+                border_style="yellow",
+            )
+        )
     else:
-        print(f"Not quite. {message}")
-        if hint:
-            print(f"Hint: {hint}")
-
-
-def print_final_answer(correct_answer: str, explanation: str):
-    """Print the correct answer after max attempts."""
-    if RICH_AVAILABLE:
-        console.print(Panel(
-            f"[bold]Correct answer:[/] {correct_answer}\n\n"
-            f"[dim]{explanation}[/]",
-            title="[yellow]Learning moment[/]",
-            border_style="yellow"
-        ))
-    else:
-        print(f"\nCorrect answer: {correct_answer}")
+        print(plain)
         print(f"Explanation: {explanation}\n")
 
 
-def ask_validated_question(
-    question: str,
-    key: str,
-    max_attempts: int = 3
-) -> Tuple[str, int, bool]:
-    """
-    Ask a question with validation and retry.
-
-    Returns: (answer, attempts, was_correct)
-    """
-    config = ANSWER_KEY.get(key, {})
-    correct_answers = config.get('correct', [])
-    hints = config.get('hints', ["Check the report again"])
-    explanation = config.get('explanation', "")
-
-    for attempt in range(max_attempts):
-        # Show question
-        if RICH_AVAILABLE:
-            if attempt > 0:
-                console.print(f"[dim]Attempt {attempt + 1} of {max_attempts}[/]")
-            console.print(f"[bold]{question}[/]")
-            answer = Prompt.ask("[cyan]Your answer[/]")
-        else:
-            if attempt > 0:
-                print(f"(Attempt {attempt + 1} of {max_attempts})")
-            print(question)
-            answer = input("Your answer: ").strip()
-
-        # Check if correct
-        if answer.strip() in correct_answers:
-            print_success(explanation)
-            return answer, attempt + 1, True
-
-        # Wrong answer
-        if attempt < max_attempts - 1:
-            hint = hints[min(attempt, len(hints) - 1)]
-            print_error("Try again!", hint)
-            print()
-        else:
-            # Max attempts reached - show answer
-            print_final_answer(correct_answers[0], explanation)
-            return answer, max_attempts, False
-
-    return answer, max_attempts, False
-
-
-def ask_open_question(question: str, hint: str = "") -> str:
-    """Ask open-ended question (no validation)."""
+def ask_open_question(question: str) -> str:
+    """Ask an open question (no fixed answer)."""
     if RICH_AVAILABLE:
         console.print(f"[bold]{question}[/]")
-        if hint:
-            console.print(f"[dim]Hint: {hint}[/]")
         return Prompt.ask("[cyan]Your answer[/]")
-    else:
-        print(question)
-        if hint:
-            print(f"Hint: {hint}")
-        return input("Your answer: ").strip()
+    print(question)
+    return input("Your answer: ").strip()
 
 
-def ask_multiple_choice(question: str, options: List[str]) -> str:
-    """Ask multiple choice question."""
+def ask_multiple_choice(question: str, options: List[str]) -> int:
+    """Ask a multiple choice question. Returns the 1-based number chosen."""
     if RICH_AVAILABLE:
         console.print(f"[bold]{question}[/]\n")
         for i, opt in enumerate(options, 1):
             console.print(f"  [cyan]{i}.[/] {opt}")
 
         while True:
-            try:
-                choice = IntPrompt.ask("\n[cyan]Enter number[/]")
-                if 1 <= choice <= len(options):
-                    return options[choice - 1]
-                console.print(f"[red]Please enter 1-{len(options)}[/]")
-            except:
-                console.print("[red]Please enter a number[/]")
+            choice = Prompt.ask("\n[cyan]Enter number[/]")
+            if choice.strip().isdigit() and 1 <= int(choice) <= len(options):
+                return int(choice)
+            console.print(f"[red]Please enter a number from 1 to {len(options)}[/]")
     else:
         print(f"{question}\n")
         for i, opt in enumerate(options, 1):
             print(f"  {i}. {opt}")
 
         while True:
-            try:
-                choice = int(input("\nEnter number: "))
-                if 1 <= choice <= len(options):
-                    return options[choice - 1]
-            except ValueError:
-                pass
-            print(f"Please enter 1-{len(options)}")
+            choice = input("\nEnter number: ").strip()
+            if choice.isdigit() and 1 <= int(choice) <= len(options):
+                return int(choice)
+            print(f"Please enter a number from 1 to {len(options)}")
 
 
-def check_analysis_complete() -> bool:
-    """Check if analysis has been run."""
-    results_dir = Path("results/my_analysis")
-    required = [
-        results_dir / "01_qc" / "qc_report.html",
-        results_dir / "05_blast" / "identification_report.html",
-        results_dir / "04_phylogeny" / "tree.png"
-    ]
-
-    missing = [f for f in required if not f.exists()]
-
-    if missing:
-        if RICH_AVAILABLE:
-            console.print("[bold red]Analysis not complete![/]")
-            console.print("\nMissing files:")
-            for f in missing:
-                console.print(f"  [red]x[/] {f}")
-            console.print("\n[yellow]Run ./run-analysis.sh first![/]")
-        else:
-            print("Analysis not complete!")
-            for f in missing:
-                print(f"  Missing: {f}")
-            print("\nRun ./run-analysis.sh first!")
-        return False
-
-    return True
+def note_missing_report(step: Dict):
+    """Tell the student which command makes the report, if it is not there yet."""
+    if Path(step["report"]).exists():
+        return
+    message = f"{step['report']} not found yet. Run: {step['command']}"
+    if RICH_AVAILABLE:
+        console.print(f"[yellow]{message}[/]")
+    else:
+        print(message)
 
 
-def run_assignment():
-    """Run the interactive assignment."""
-    answers = {
-        'metadata': {
-            'version': '2.0',
-            'learning_mode': True
-        }
-    }
-
+def run_questions():
+    """Run the questions."""
     print_header()
-
-    if not check_analysis_complete():
-        sys.exit(1)
 
     if RICH_AVAILABLE:
         Prompt.ask("[dim]Press Enter to begin[/]")
     else:
         input("Press Enter to begin...")
 
-    # ========================================================================
-    # SECTION 1: Quality Control
-    # ========================================================================
-    print_section(
-        "PART 1: Quality Control",
-        "Open: results/my_analysis/01_qc/qc_report.html"
-    )
+    for step in STEPS:
+        print_section(step["title"], f"Open: {step['report']}")
+        note_missing_report(step)
 
-    # Q1a: Sequences passed (validated)
-    answer, attempts, correct = ask_validated_question(
-        "How many sequences PASSED quality control?",
-        'q1a_sequences_passed'
-    )
-    answers['q1a_sequences_passed'] = answer
-    answers['q1a_attempts'] = attempts
-    answers['q1a_correct'] = correct
-
-    print()
-
-    # Q1b: Pairs passed (validated)
-    answer, attempts, correct = ask_validated_question(
-        "How many samples had BOTH forward AND reverse reads pass?",
-        'q1b_pairs_passed'
-    )
-    answers['q1b_pairs_passed'] = answer
-    answers['q1b_attempts'] = attempts
-    answers['q1b_correct'] = correct
-
-    print()
-
-    # Q1c: Why F+R important (open)
-    answers['q1c_explanation'] = ask_open_question(
-        "Why is it important to have both forward and reverse reads?",
-        "Think about coverage, accuracy, and error correction"
-    )
-
-    # ========================================================================
-    # SECTION 2: Species Identification
-    # ========================================================================
-    print_section(
-        "PART 2: Species Identification",
-        "Open: results/my_analysis/05_blast/identification_report.html"
-    )
-
-    # Number of samples (validated)
-    answer, attempts, correct = ask_validated_question(
-        "How many consensus sequences have BLAST results?",
-        'num_samples'
-    )
-    answers['num_samples'] = answer
-    answers['num_samples_attempts'] = attempts
-
-    # Collect species table
-    answers['species_table'] = []
-
-    try:
-        n = int(answer)
-        if RICH_AVAILABLE:
-            console.print(f"\n[dim]Enter details for each of the {n} samples:[/]\n")
-        else:
-            print(f"\nEnter details for each of the {n} samples:\n")
-
-        for i in range(n):
-            if RICH_AVAILABLE:
-                console.rule(f"[dim]Sample {i+1} of {n}[/]")
+        for q in step["questions"]:
+            if "options" in q:
+                choice = ask_multiple_choice(q["text"], q["options"])
+                print_result(choice == q["correct"], q["explanation"])
             else:
-                print(f"--- Sample {i+1} of {n} ---")
-
-            sample = ask_open_question("Sample name (e.g., AT-HV1):")
-            species = ask_open_question(
-                "Top BLAST hit species:",
-                "Format: Genus species (e.g., Aedes albopictus)"
-            )
-            percent = ask_open_question(
-                "Percent identity:",
-                "Just the number (e.g., 99.5)"
-            )
-
-            answers['species_table'].append({
-                'sample': sample,
-                'species': species,
-                'percent_identity': percent
-            })
+                ask_open_question(q["text"])
+                print_result(None, q["explanation"])
             print()
-    except ValueError:
-        pass
-
-    # ========================================================================
-    # SECTION 3: Phylogenetic Analysis
-    # ========================================================================
-    print_section(
-        "PART 3: Phylogenetic Analysis",
-        "Open: results/my_analysis/04_phylogeny/tree.png"
-    )
-
-    # Q2a: Clustering pattern
-    answers['q2a_clustering'] = ask_multiple_choice(
-        "How are the class samples distributed on the tree?",
-        [
-            "Clustered together in one group",
-            "Spread across different parts (multiple species)",
-            "Cannot determine from the tree"
-        ]
-    )
-
-    print()
-
-    # Q2b: Related species
-    answers['q2b_related_species'] = ask_open_question(
-        "Which reference species are the class samples most closely related to?",
-        "Look at which references cluster near your samples"
-    )
-
-    print()
-
-    # Q2c: Diversity
-    answers['q2c_diversity'] = ask_open_question(
-        "What does this tell you about mosquito diversity in the sampling locations?",
-        "Multiple species = higher diversity"
-    )
-
-    # ========================================================================
-    # SECTION 4: Interpretation
-    # ========================================================================
-    print_section("PART 4: Final Questions")
-
-    # Q3a: All species
-    answers['q3a_species_list'] = ask_open_question(
-        "List ALL unique species identified by the class:",
-        "Comma-separated: Species1, Species2"
-    )
-
-    print()
-
-    # Q3b: Confidence
-    answers['q3b_confidence'] = ask_multiple_choice(
-        "How confident are you in these identifications?",
-        [
-            "Very confident (>99% identity)",
-            "Confident (97-99% identity)",
-            "Somewhat confident (95-97% identity)",
-            "Not confident (<95% identity)"
-        ]
-    )
-
-    # ========================================================================
-    # SAVE ANSWERS
-    # ========================================================================
-    output_dir = Path("submission")
-    output_dir.mkdir(exist_ok=True)
-    output_file = output_dir / "answers.json"
-    with open(output_file, 'w') as f:
-        json.dump(answers, f, indent=2)
 
     if RICH_AVAILABLE:
         console.print()
-        console.print(Panel.fit(
-            "[bold green]Assignment Complete![/]\n\n"
-            f"Answers saved to: [cyan]{output_file}[/]\n\n"
-            "[dim]Next steps:[/]\n"
-            "  1. git add submission/answers.json\n"
-            "  2. git commit -m 'Complete assignment'\n"
-            "  3. git push",
-            border_style="green",
-            box=box.DOUBLE
-        ))
+        console.print(
+            Panel.fit(
+                "[bold green]Questions complete![/]\n\n"
+                "[dim]Nothing was saved. Look at your reports again if an "
+                "explanation did not match what you saw.[/]",
+                border_style="green",
+                box=box.DOUBLE,
+            )
+        )
     else:
         print("\n" + "=" * 60)
-        print("Assignment Complete!")
+        print("Questions complete!")
         print("=" * 60)
-        print(f"\nAnswers saved to: {output_file}")
-        print("\nNext steps:")
-        print("  1. git add submission/answers.json")
-        print("  2. git commit -m 'Complete assignment'")
-        print("  3. git push")
+        print("\nNothing was saved.")
 
     print()
 
@@ -458,12 +403,12 @@ def run_assignment():
 def main():
     """Main entry point."""
     try:
-        run_assignment()
+        run_questions()
     except KeyboardInterrupt:
         if RICH_AVAILABLE:
-            console.print("\n[yellow]Cancelled. Answers not saved.[/]")
+            console.print("\n[yellow]Cancelled.[/]")
         else:
-            print("\nCancelled. Answers not saved.")
+            print("\nCancelled.")
         sys.exit(1)
 
 
