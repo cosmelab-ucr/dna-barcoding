@@ -9,7 +9,6 @@
         "ms-python.python",
         "ms-python.vscode-pylance",
         "yzhang.markdown-all-in-one",
-        "DavidAnson.vscode-markdownlint",
         "ms-vscode.live-server",
         "bierner.markdown-preview-github-styles",
         "dracula-theme.theme-dracula",
@@ -32,8 +31,6 @@
         "oderwat.indent-rainbow",
         "pkief.material-icon-theme",
         "redhat.vscode-yaml",
-        "reditorsupport.r",
-        "reditorsupport.r-syntax",
         "tomoki1207.pdf",
         "kejun.markdown-alert"
       ],
