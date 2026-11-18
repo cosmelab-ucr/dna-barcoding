@@ -440,13 +440,10 @@ def generate_quality_heatmap(quality_scores):
     return heatmap_html
 
 
-def generate_html_report(
-    results, output_file, trace_panels=None, examples_listed=False
-):
+def generate_html_report(results, output_file, trace_panels=None):
     """Generate HTML report with chromatogram visualizations using new design system
 
     trace_panels: list of dicts (title, image, note) for the Trace problems page.
-    examples_listed: True when the trace examples file had usable rows.
     """
     from datetime import datetime
 
@@ -887,8 +884,8 @@ def generate_html_report(
                 <p>These are this program's choices, not a universal standard. They are set in
                 <code>modules/quality_control/qc_chromatograms.py</code> (line numbers above).
                 Grey shading on each chromatogram marks the bases trimmed from the 5' and 3' ends,
-                for passing and failing reads alike. Only passing reads are trimmed in
-                <code>passed_sequences.fasta</code>.</p>
+                for passing and failing reads alike. Only passing reads are written to
+                <code>passed_sequences.fasta</code>, trimmed.</p>
             </div>
 
             <div class="info-box info-success" style="margin-top: 1rem; background: linear-gradient(135deg, rgba(189, 147, 249, 0.1), rgba(255, 121, 198, 0.1));">

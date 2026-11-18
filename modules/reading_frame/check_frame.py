@@ -127,6 +127,9 @@ def generate_html_report(results, details, output_file):
             )
         else:
             note = f"Frame {frame} has no stop codon."
+            if len(r["open_frames"]) > 1:
+                others = " and ".join(str(f) for f in r["open_frames"])
+                note = f"Frames {others} have no stop codon. Frame {frame} is shown."
         sections.append(
             f"""<div class="content-section">
             <h3>{html.escape(r["read"])}</h3>

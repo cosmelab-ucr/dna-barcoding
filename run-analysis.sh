@@ -50,6 +50,9 @@ if run qc; then
   # Show Step 1 banner
   python3 modules/show_welcome.py --step 1
 
+  # Remove reads passed by an earlier run
+  rm -f $OUTPUT_DIR/qc/passed_sequences.fasta
+
   python3 modules/quality_control/qc_chromatograms.py \
     data/class_reads/ \
     $OUTPUT_DIR/qc/ \
@@ -81,6 +84,7 @@ if run consensus; then
     $OUTPUT_DIR/qc/passed_sequences.fasta \
     $OUTPUT_DIR/consensus/ \
     --pairs-only 2>&1 | grep -v "BiopythonDeprecationWarning\|Bio.pairwise2\|warnings.warn"
+  [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
 
   echo "✓ Step 3 complete! Open: $OUTPUT_DIR/consensus/consensus_report.html"
 fi

@@ -489,6 +489,11 @@ def main():
 
         # No answer from NCBI: say so once and use the saved results from here on
         if result["status"] == "ERROR" and not offline:
+            if not saved_dir.is_dir():
+                print(
+                    "NCBI BLAST did not answer and there are no saved results. Run ./run-analysis.sh blast again later."
+                )
+                sys.exit(1)
             print(FALLBACK_MESSAGE)
             offline = True
             result = blast_sequence(str(record.seq), seq_id, saved_dir=saved_dir)
