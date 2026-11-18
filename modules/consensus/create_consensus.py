@@ -562,12 +562,12 @@ def generate_html_report(output_dir, pairs, unpaired, consensus_seqs, stats):
 
     # Show single reads
     if stats["only_forward"] > 0 or stats["only_reverse"] > 0:
-        html += """
+        html += f"""
             <h3 style="margin-top: 2rem;">Single Reads (No Pair)</h3>
 
             <div class="info-box info-warning">
                 <strong>⚠ Single Direction Reads:</strong>
-                These sequences passed QC but don't have a matching forward/reverse pair. {"They are left out of the consensus file." if stats['pairs_only'] else "They are included in the output as-is."}
+                These sequences passed QC but don't have a matching forward/reverse pair. {"They are left out of the consensus file." if stats["pairs_only"] else "They are included in the output as-is."}
             </div>
 
             <table class="data-table">
