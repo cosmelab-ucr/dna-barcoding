@@ -4,95 +4,126 @@ Quality Control for Sanger Chromatograms
 Analyzes .ab1 files and generates QC report with chromatogram visualization
 """
 
-import os
 import sys
 from pathlib import Path
 from Bio import SeqIO
 from Bio.SeqIO import AbiIO
-import pandas as pd
 import json
 import matplotlib
-matplotlib.use('Agg')
+
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import base64
 from io import BytesIO
-import webbrowser
 import argparse
+import csv
+import html as html_lib
 
 # Import Rich utilities (with fallback)
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from rich_utils import print_header, print_step, print_success, print_error, print_info, print_file, print_complete
+from rich_utils import print_header, print_step, print_success, print_info  # noqa: E402
 
-def open_in_browser(file_path):
-    """Open HTML file in default web browser (cross-platform)"""
+# This program's own settings (its choices, not a universal standard).
+# The report tells students which lines of this file hold them.
+MIN_AVG_QUALITY = 20  # a read fails if its average quality is below this
+MIN_FRACTION_HIGH_QUALITY = (
+    0.8  # a read fails if fewer bases than this have quality 20 or more
+)
+HIGH_QUALITY_CUTOFF = 20  # a base counts as high quality at this quality or above
+TRIM_MIN_QUALITY = 20  # end trimming stops when the window average reaches this
+TRIM_WINDOW = 10  # sliding window size (bases) used for end trimming
+
+
+def settings_line_numbers():
+    """Find, in this file, the lines that hold the settings named in the report"""
+    names = [
+        "MIN_AVG_QUALITY",
+        "MIN_FRACTION_HIGH_QUALITY",
+        "HIGH_QUALITY_CUTOFF",
+        "TRIM_MIN_QUALITY",
+        "TRIM_WINDOW",
+    ]
+    found = {}
     try:
-        # Convert to absolute path and use file:// URL
-        abs_path = Path(file_path).resolve()
-        webbrowser.open(f'file://{abs_path}')
-        return True
-    except Exception as e:
-        print(f"Could not auto-open browser: {e}")
-        return False
+        lines = Path(__file__).read_text().splitlines()
+    except Exception:
+        return found
+    for name in names:
+        for number, line in enumerate(lines, 1):
+            if line.startswith(name + " = "):
+                found[name] = number
+                break
+    return found
+
 
 def extract_trace_data(ab1_file):
     """Extract complete trace data for interactive viewer"""
     try:
-        with open(ab1_file, 'rb') as f:
+        with open(ab1_file, "rb") as f:
             record = AbiIO.AbiIterator(f).__next__()
 
         # Get base calls and quality
-        seq_record = SeqIO.read(ab1_file, 'abi')
+        seq_record = SeqIO.read(ab1_file, "abi")
         sequence = str(seq_record.seq)
-        quality = seq_record.letter_annotations.get('phred_quality', [])
+        quality = seq_record.letter_annotations.get("phred_quality", [])
 
         # Get peak positions
-        peak_positions = record.annotations['abif_raw'].get('PLOC1', [])
+        peak_positions = record.annotations["abif_raw"].get("PLOC1", [])
 
         # Get trace data for all channels
         channels_data = {}
-        channels = {'DATA9': 'G', 'DATA10': 'A', 'DATA11': 'T', 'DATA12': 'C'}
+        channels = {"DATA9": "G", "DATA10": "A", "DATA11": "T", "DATA12": "C"}
 
         for channel, base in channels.items():
-            if channel in record.annotations['abif_raw']:
+            if channel in record.annotations["abif_raw"]:
                 # Downsample trace data for performance (every 2nd point)
-                trace = record.annotations['abif_raw'][channel][::2]
+                trace = record.annotations["abif_raw"][channel][::2]
                 # Convert to list (handles both numpy arrays and tuples)
                 channels_data[base] = list(trace)
 
         # Downsample peak positions too (divide by 2 since we downsampled traces)
-        peak_positions_downsampled = [int(p/2) for p in peak_positions] if peak_positions else []
+        peak_positions_downsampled = (
+            [int(p / 2) for p in peak_positions] if peak_positions else []
+        )
 
         return {
-            'sequence': sequence,
-            'quality': quality,
-            'peak_positions': peak_positions_downsampled[:len(sequence)],  # Match sequence length
-            'traces': channels_data,
-            'trace_length': len(channels_data.get('A', []))
+            "sequence": sequence,
+            "quality": quality,
+            "peak_positions": peak_positions_downsampled[
+                : len(sequence)
+            ],  # Match sequence length
+            "traces": channels_data,
+            "trace_length": len(channels_data.get("A", [])),
         }
     except Exception as e:
         print(f"  Warning: Could not extract trace data: {e}")
         return None
 
-def plot_chromatogram(ab1_file, start_base=50, num_bases=150):
+
+def plot_chromatogram(
+    ab1_file, start_base=50, num_bases=150, trim_start=0, trim_end=0, title=None
+):
     """Generate chromatogram plot with sequence overlay
 
-    Shows middle region by default (skipping poor quality start/end)
+    Shows middle region by default (skipping poor quality start/end).
+    Trimmed 5' and 3' ends (trim_start, trim_end bases) are shaded grey.
+    title replaces the default plot title when given.
     """
     try:
-        with open(ab1_file, 'rb') as f:
+        with open(ab1_file, "rb") as f:
             record = AbiIO.AbiIterator(f).__next__()
 
         # Get trace data and base calls
-        channels = {'DATA9': 'G', 'DATA10': 'A', 'DATA11': 'T', 'DATA12': 'C'}
-        colors = {'G': 'black', 'A': 'green', 'T': 'red', 'C': 'blue'}
+        channels = {"DATA9": "G", "DATA10": "A", "DATA11": "T", "DATA12": "C"}
+        colors = {"G": "black", "A": "green", "T": "red", "C": "blue"}
 
         # Get base calls and positions
-        seq_record = SeqIO.read(ab1_file, 'abi')
+        seq_record = SeqIO.read(ab1_file, "abi")
         sequence = str(seq_record.seq)
-        quality = seq_record.letter_annotations.get('phred_quality', [])
+        quality = seq_record.letter_annotations.get("phred_quality", [])
 
         # Get peak positions (where each base was called)
-        peak_positions = record.annotations['abif_raw'].get('PLOC1', [])
+        peak_positions = record.annotations["abif_raw"].get("PLOC1", [])
 
         # Determine region to show
         end_base = min(start_base + num_bases, len(sequence))
@@ -101,9 +132,15 @@ def plot_chromatogram(ab1_file, start_base=50, num_bases=150):
             end_base = len(sequence)
 
         # Get trace region
-        if peak_positions and len(peak_positions) > end_base:
-            trace_start = peak_positions[start_base] if start_base < len(peak_positions) else 0
-            trace_end = peak_positions[end_base-1] if end_base-1 < len(peak_positions) else len(record.annotations['abif_raw']['DATA9'])
+        if peak_positions and len(peak_positions) >= end_base:
+            trace_start = (
+                peak_positions[start_base] if start_base < len(peak_positions) else 0
+            )
+            trace_end = (
+                peak_positions[end_base - 1]
+                if end_base - 1 < len(peak_positions)
+                else len(record.annotations["abif_raw"]["DATA9"])
+            )
         else:
             # Approximate if no peak positions
             trace_start = start_base * 10
@@ -113,12 +150,35 @@ def plot_chromatogram(ab1_file, start_base=50, num_bases=150):
 
         # Plot traces
         for channel, base in channels.items():
-            if channel in record.annotations['abif_raw']:
-                trace = record.annotations['abif_raw'][channel][trace_start:trace_end]
+            if channel in record.annotations["abif_raw"]:
+                trace = record.annotations["abif_raw"][channel][trace_start:trace_end]
                 ax.plot(trace, color=colors[base], label=base, linewidth=0.8, alpha=0.7)
 
+        # Shade the trimmed ends (grey) for the bases shown
+        if peak_positions and len(peak_positions) >= end_base:
+            n_bases = len(sequence)
+            last = end_base - 1
+            if trim_start > start_base:
+                hi = min(trim_start, last)
+                ax.axvspan(
+                    peak_positions[start_base] - trace_start,
+                    peak_positions[hi] - trace_start,
+                    color="grey",
+                    alpha=0.3,
+                    zorder=0,
+                )
+            lo = max(start_base, n_bases - trim_end)
+            if trim_end > 0 and lo <= last:
+                ax.axvspan(
+                    peak_positions[lo] - trace_start,
+                    peak_positions[last] - trace_start,
+                    color="grey",
+                    alpha=0.3,
+                    zorder=0,
+                )
+
         # Add base calls on top
-        if peak_positions and len(peak_positions) > end_base:
+        if peak_positions and len(peak_positions) >= end_base:
             for i in range(start_base, end_base):
                 if i < len(sequence) and i < len(peak_positions):
                     pos = peak_positions[i] - trace_start
@@ -127,28 +187,39 @@ def plot_chromatogram(ab1_file, start_base=50, num_bases=150):
                     # Color code by quality
                     qual = quality[i] if i < len(quality) else 0
                     if qual >= 30:
-                        qual_color = 'darkgreen'
+                        qual_color = "darkgreen"
                     elif qual >= 20:
-                        qual_color = 'orange'
+                        qual_color = "orange"
                     else:
-                        qual_color = 'red'
+                        qual_color = "red"
 
-                    ax.text(pos, ax.get_ylim()[1] * 0.95, base,
-                           ha='center', va='top', fontsize=8,
-                           color=qual_color, fontweight='bold')
+                    ax.text(
+                        pos,
+                        ax.get_ylim()[1] * 0.95,
+                        base,
+                        ha="center",
+                        va="top",
+                        fontsize=8,
+                        color=qual_color,
+                        fontweight="bold",
+                    )
 
-        ax.set_xlabel('Trace Data Position (arbitrary units)', fontsize=10)
-        ax.set_ylabel('Fluorescence Signal Intensity', fontsize=10)
-        ax.set_title(f'{ab1_file.name} - Region showing bases {start_base}-{end_base}\n(Base call colors: green=Q≥30, orange=Q≥20, red=Q<20)',
-                    fontsize=11, fontweight='bold')
-        ax.legend(loc='upper right')
+        ax.set_xlabel("Trace Data Position (arbitrary units)", fontsize=10)
+        ax.set_ylabel("Fluorescence Signal Intensity", fontsize=10)
+        if title is None:
+            title = (
+                f"{ab1_file.name} - Region showing bases {start_base + 1}-{end_base}\n"
+                "(Base call colors: green=Q≥30, orange=Q≥20, red=Q<20; grey=trimmed ends)"
+            )
+        ax.set_title(title, fontsize=11, fontweight="bold")
+        ax.legend(loc="upper right")
         ax.grid(True, alpha=0.2)
 
         # Convert to base64
         buf = BytesIO()
-        plt.savefig(buf, format='png', dpi=120, bbox_inches='tight')
+        plt.savefig(buf, format="png", dpi=120, bbox_inches="tight")
         buf.seek(0)
-        img_base64 = base64.b64encode(buf.read()).decode('utf-8')
+        img_base64 = base64.b64encode(buf.read()).decode("utf-8")
         plt.close()
 
         return img_base64
@@ -156,19 +227,22 @@ def plot_chromatogram(ab1_file, start_base=50, num_bases=150):
         print(f"  Warning: Could not generate chromatogram plot: {e}")
         return None
 
-def trim_low_quality_ends(sequence, quality_scores, min_quality=20, window_size=10):
+
+def trim_low_quality_ends(
+    sequence, quality_scores, min_quality=TRIM_MIN_QUALITY, window_size=TRIM_WINDOW
+):
     """
     Trim low-quality bases from sequence ends using a sliding window approach.
 
-    This is standard practice in Sanger sequencing because:
-    - 5' end often has primer/low signal artifacts
-    - 3' end degrades as the sequencing reaction progresses
+    Trimming ends is common in Sanger sequencing because the 5' end often has
+    primer or low signal artifacts and the 3' end degrades as the reaction progresses.
+    The window size and quality are this program's settings (see top of file).
 
     Args:
         sequence: DNA sequence string
         quality_scores: List of Phred quality scores
-        min_quality: Minimum average quality in window (default Q20)
-        window_size: Size of sliding window (default 10bp)
+        min_quality: Minimum average quality in window (TRIM_MIN_QUALITY)
+        window_size: Size of sliding window in bases (TRIM_WINDOW)
 
     Returns:
         tuple: (trimmed_sequence, trimmed_qualities, trim_start, trim_end)
@@ -181,7 +255,7 @@ def trim_low_quality_ends(sequence, quality_scores, min_quality=20, window_size=
     # Find start position - slide window until avg quality >= min_quality
     trim_start = 0
     for i in range(seq_len - window_size):
-        window_avg = sum(quality_scores[i:i+window_size]) / window_size
+        window_avg = sum(quality_scores[i : i + window_size]) / window_size
         if window_avg >= min_quality:
             trim_start = i
             break
@@ -192,7 +266,7 @@ def trim_low_quality_ends(sequence, quality_scores, min_quality=20, window_size=
     # Find end position - slide window from end until avg quality >= min_quality
     trim_end = 0
     for i in range(seq_len - 1, window_size - 1, -1):
-        window_avg = sum(quality_scores[i-window_size+1:i+1]) / window_size
+        window_avg = sum(quality_scores[i - window_size + 1 : i + 1]) / window_size
         if window_avg >= min_quality:
             trim_end = seq_len - i - 1
             break
@@ -223,27 +297,32 @@ def analyze_chromatogram(ab1_file, output_dir=None):
         # Calculate QC metrics
         seq_length = len(record.seq)
         avg_quality = sum(quality_scores) / len(quality_scores) if quality_scores else 0
-        high_quality_bases = sum(1 for q in quality_scores if q >= 20)
-        low_quality_bases = sum(1 for q in quality_scores if q < 20)
+        high_quality_bases = sum(1 for q in quality_scores if q >= HIGH_QUALITY_CUTOFF)
+        low_quality_bases = sum(1 for q in quality_scores if q < HIGH_QUALITY_CUTOFF)
 
         # Determine pass/fail with specific reasons
         fail_reasons = []
-        if avg_quality < 20:
-            fail_reasons.append(f"low avg quality ({avg_quality:.1f} < 20)")
-        if high_quality_bases / seq_length < 0.8:
+        if avg_quality < MIN_AVG_QUALITY:
+            fail_reasons.append(
+                f"low avg quality ({avg_quality:.1f} < {MIN_AVG_QUALITY})"
+            )
+        if high_quality_bases / seq_length < MIN_FRACTION_HIGH_QUALITY:
             pct = 100 * high_quality_bases / seq_length
-            fail_reasons.append(f"<80% high quality bases ({pct:.0f}%)")
+            fail_reasons.append(
+                f"fewer than {MIN_FRACTION_HIGH_QUALITY:.0%} of bases at Q{HIGH_QUALITY_CUTOFF} or more ({pct:.0f}%)"
+            )
 
         qc_pass = len(fail_reasons) == 0
 
-        # Apply quality-based end trimming for passed sequences
+        # Quality-based end trimming. Passed reads are written trimmed.
+        # Failed reads get the same trim for display only (grey shading); the
+        # failed read itself is never written to the FASTA file.
         original_seq = str(record.seq)
-        if qc_pass:
-            trimmed_seq, trimmed_qual, trim_start, trim_end = trim_low_quality_ends(
-                original_seq, quality_scores, min_quality=20, window_size=10
-            )
-        else:
-            trimmed_seq, trimmed_qual, trim_start, trim_end = original_seq, quality_scores, 0, 0
+        trimmed_seq, trimmed_qual, trim_start, trim_end = trim_low_quality_ends(
+            original_seq, quality_scores
+        )
+        if not qc_pass:
+            trimmed_seq = original_seq
 
         result = {
             "file": ab1_file.name,
@@ -261,22 +340,73 @@ def analyze_chromatogram(ab1_file, output_dir=None):
             "trimmed_length": len(trimmed_seq),
             "trim_start": trim_start,
             "trim_end": trim_end,
-            "bases_trimmed": trim_start + trim_end
+            # bases_trimmed counts only bases removed from the FASTA output (passed reads)
+            "bases_trimmed": (trim_start + trim_end) if qc_pass else 0,
         }
 
         # Generate chromatogram plot if output_dir provided
         if output_dir:
-            result["chromatogram_img"] = plot_chromatogram(ab1_file)
+            result["chromatogram_img"] = plot_chromatogram(
+                ab1_file, trim_start=trim_start, trim_end=trim_end
+            )
             # Also extract full trace data for interactive viewer
-            result["trace_data"] = extract_trace_data(ab1_file)
+            trace_data = extract_trace_data(ab1_file)
+            if trace_data:
+                trace_data["trim_start"] = trim_start
+                trace_data["trim_end"] = trim_end
+            result["trace_data"] = trace_data
 
         return result
     except Exception as e:
-        return {
-            "file": ab1_file.name,
-            "error": str(e),
-            "qc_status": "ERROR"
-        }
+        return {"file": ab1_file.name, "error": str(e), "qc_status": "ERROR"}
+
+
+def build_trace_panels(tsv_path, input_dir):
+    """Read the trace examples file and draw one panel per row.
+
+    Columns (tab separated): read, problem, start, end, note.
+    start and end are 1-based positions in the base calls.
+    Returns a list of dicts (title, image, note); empty if the file is
+    missing or has no usable rows.
+    """
+    tsv_path = Path(tsv_path)
+    if not tsv_path.is_file():
+        return []
+    panels = []
+    with open(tsv_path, newline="") as f:
+        lines = [ln for ln in f if ln.strip() and not ln.lstrip().startswith("#")]
+    for row in csv.DictReader(lines, delimiter="\t"):
+        read = (row.get("read") or "").strip()
+        problem = (row.get("problem") or "").strip()
+        note = (row.get("note") or "").strip()
+        try:
+            start = int(row.get("start"))
+            end = int(row.get("end"))
+        except (TypeError, ValueError):
+            print(
+                f"  Warning: skipping trace example for {read or '(no read)'}: start and end must be whole numbers"
+            )
+            continue
+        ab1_path = Path(input_dir) / read
+        if not read or not ab1_path.is_file():
+            print(
+                f"  Warning: skipping trace example, read file not found in {input_dir}: {read}"
+            )
+            continue
+        if end < start or start < 1:
+            print(
+                f"  Warning: skipping trace example for {read}: bad base range {start} to {end}"
+            )
+            continue
+        title = f"{problem}: {read}, bases {start} to {end}"
+        image = plot_chromatogram(
+            ab1_path, start_base=start - 1, num_bases=end - start + 1, title=title
+        )
+        if image is None:
+            continue
+        panels.append({"title": title, "image": image, "note": note})
+    return panels
+
 
 def generate_quality_heatmap(quality_scores):
     """Generate HTML for quality heatmap visualization"""
@@ -288,7 +418,7 @@ def generate_quality_heatmap(quality_scores):
     segments = []
 
     for i in range(0, len(quality_scores), segment_size):
-        segment_quals = quality_scores[i:i+segment_size]
+        segment_quals = quality_scores[i : i + segment_size]
         avg_qual = sum(segment_quals) / len(segment_quals) if segment_quals else 0
 
         if avg_qual >= 30:
@@ -305,24 +435,35 @@ def generate_quality_heatmap(quality_scores):
     heatmap_html = '<div class="quality-heatmap">'
     for qual_class in segments:
         heatmap_html += f'<div class="quality-segment {qual_class}"></div>'
-    heatmap_html += '</div>'
+    heatmap_html += "</div>"
 
     return heatmap_html
 
-def generate_html_report(results, output_file):
-    """Generate HTML report with chromatogram visualizations using new design system"""
+
+def generate_html_report(
+    results, output_file, trace_panels=None, examples_listed=False
+):
+    """Generate HTML report with chromatogram visualizations using new design system
+
+    trace_panels: list of dicts (title, image, note) for the Trace problems page.
+    examples_listed: True when the trace examples file had usable rows.
+    """
     from datetime import datetime
-    from pathlib import Path
 
     # Calculate summary statistics
-    total = len(results)
-    passed = sum(1 for r in results if r['qc_status'] == "PASS")
-    failed = sum(1 for r in results if r['qc_status'] == "FAIL")
-    errors = sum(1 for r in results if r['qc_status'] == "ERROR")
+    passed = sum(1 for r in results if r["qc_status"] == "PASS")
+    failed = sum(1 for r in results if r["qc_status"] == "FAIL")
+    errors = sum(1 for r in results if r["qc_status"] == "ERROR")
 
     # Average quality of passed sequences
-    passed_results = [r for r in results if r['qc_status'] == "PASS" and 'avg_quality' in r]
-    avg_quality = sum(r['avg_quality'] for r in passed_results) / len(passed_results) if passed_results else 0
+    passed_results = [
+        r for r in results if r["qc_status"] == "PASS" and "avg_quality" in r
+    ]
+    avg_quality = (
+        sum(r["avg_quality"] for r in passed_results) / len(passed_results)
+        if passed_results
+        else 0
+    )
 
     # Read CSS files and embed them
     project_root = Path(__file__).parent.parent.parent
@@ -330,6 +471,47 @@ def generate_html_report(results, output_file):
     components_css = (project_root / "modules/styles/components.css").read_text()
     reports_css = (project_root / "modules/styles/reports.css").read_text()
     chromatogram_css = (project_root / "modules/styles/chromatogram.css").read_text()
+
+    settings_lines = settings_line_numbers()
+
+    def line_ref(name):
+        if name in settings_lines:
+            return f" (line {settings_lines[name]})"
+        return ""
+
+    # Trace problems page
+    if trace_panels:
+        panels_html = ""
+        for panel in trace_panels:
+            panels_html += f"""
+            <div class="chromatogram-wrapper" style="margin-top: 1rem;">
+                <div class="chromatogram-header">
+                    <h4 class="chromatogram-title">{html_lib.escape(panel["title"])}</h4>
+                </div>
+                <div class="chromatogram-viewer">
+                    <div class="chromatogram-canvas-container">
+                        <img src="data:image/png;base64,{panel["image"]}"
+                             alt="{html_lib.escape(panel["title"])}"
+                             class="chromatogram-image">
+                    </div>
+                </div>
+                <p>{html_lib.escape(panel["note"])}</p>
+            </div>
+"""
+        trace_problems_html = f"""
+            <div class="content-section">
+                <h2>Trace problems</h2>
+                <p>Examples of problems the trace reading describes, taken from reads that failed quality control.</p>
+                {panels_html}
+            </div>
+"""
+    else:
+        trace_problems_html = """
+            <div class="content-section">
+                <h2>Trace problems</h2>
+                <p>No examples are listed.</p>
+            </div>
+"""
 
     # Build HTML
     html = f"""<!DOCTYPE html>
@@ -397,6 +579,23 @@ def generate_html_report(results, output_file):
             // Scale factor
             const yScale = (height * 0.75) / maxIntensity;
             const xScale = width / (traceEnd - traceStart);
+
+            // Shade the trimmed 5' and 3' ends (grey)
+            const nBases = traceData.sequence.length;
+            const trimStart = traceData.trim_start || 0;
+            const trimEnd = traceData.trim_end || 0;
+            ctx.fillStyle = 'rgba(128, 128, 128, 0.3)';
+            if (trimStart > actualStart) {{
+                const hi = Math.min(trimStart, endBase - 1);
+                const x0 = 0;
+                const x1 = ((peakPos[hi] || traceStart) - traceStart) * xScale;
+                ctx.fillRect(x0, 0, Math.max(0, x1), height);
+            }}
+            const endFrom = Math.max(actualStart, nBases - trimEnd);
+            if (trimEnd > 0 && endFrom <= endBase - 1) {{
+                const x0 = ((peakPos[endFrom] || traceStart) - traceStart) * xScale;
+                ctx.fillRect(x0, 0, width - x0, height);
+            }}
 
             // Draw each trace with SMOOTH curves
             for (const base in traces) {{
@@ -675,8 +874,21 @@ def generate_html_report(results, output_file):
                     <li><strong>Q ≥ 30:</strong> High quality (99.9% base call accuracy)</li>
                     <li><strong>Q ≥ 20:</strong> Acceptable quality (99% accuracy)</li>
                     <li><strong>Q &lt; 20:</strong> Low quality (may need review)</li>
-                    <li><strong>Pass criteria:</strong> ≥80% bases with Q≥20, average Q≥20</li>
                 </ul>
+            </div>
+
+            <div class="info-box info-tip" style="margin-top: 1rem;">
+                <strong>This program's settings:</strong>
+                <ul>
+                    <li>A read fails if its average quality is below Q{MIN_AVG_QUALITY}{line_ref("MIN_AVG_QUALITY")}.</li>
+                    <li>A read fails if fewer than {MIN_FRACTION_HIGH_QUALITY:.0%} of its bases have quality Q{HIGH_QUALITY_CUTOFF} or more{line_ref("MIN_FRACTION_HIGH_QUALITY")}.</li>
+                    <li>Ends are trimmed with a {TRIM_WINDOW} base sliding window{line_ref("TRIM_WINDOW")}, until the window's average reaches quality Q{TRIM_MIN_QUALITY}{line_ref("TRIM_MIN_QUALITY")}.</li>
+                </ul>
+                <p>These are this program's choices, not a universal standard. They are set in
+                <code>modules/quality_control/qc_chromatograms.py</code> (line numbers above).
+                Grey shading on each chromatogram marks the bases trimmed from the 5' and 3' ends,
+                for passing and failing reads alike. Only passing reads are trimmed in
+                <code>passed_sequences.fasta</code>.</p>
             </div>
 
             <div class="info-box info-success" style="margin-top: 1rem; background: linear-gradient(135deg, rgba(189, 147, 249, 0.1), rgba(255, 121, 198, 0.1));">
@@ -691,16 +903,17 @@ def generate_html_report(results, output_file):
                     <strong>📍 Understanding Positions:</strong>
                     <ul style="margin: 0.5rem 0 0 1.5rem;">
                         <li><strong>Base Position:</strong> Which DNA bases (A, T, G, C) you're viewing (e.g., bases 50-110)</li>
-                        <li><strong>Trace Position:</strong> The raw fluorescence data points from the sequencer (each base has ~10-15 trace points)</li>
+                        <li><strong>Trace Position:</strong> The raw fluorescence data points from the sequencer</li>
                     </ul>
                 </div>
             </div>
+{trace_problems_html}
 """
 
     # Generate results for each sequence
     for result in results:
-        filename = result['file']
-        status = result['qc_status']
+        filename = result["file"]
+        status = result["qc_status"]
 
         if status == "ERROR":
             html += f"""
@@ -712,7 +925,7 @@ def generate_html_report(results, output_file):
                 </button>
                 <div class="collapsible-content">
                     <div class="info-box info-error">
-                        <strong>⚠️ Processing Error:</strong> {result.get('error', 'Unknown error')}
+                        <strong>⚠️ Processing Error:</strong> {result.get("error", "Unknown error")}
                     </div>
                 </div>
             </div>
@@ -720,9 +933,9 @@ def generate_html_report(results, output_file):
             continue
 
         # Get metrics
-        length = result.get('length', 0)
-        avg_qual = result.get('avg_quality', 0)
-        high_qual_pct = result.get('percent_high_quality', 0)
+        length = result.get("length", 0)
+        avg_qual = result.get("avg_quality", 0)
+        high_qual_pct = result.get("percent_high_quality", 0)
 
         # Determine badge and styling
         if status == "PASS":
@@ -763,8 +976,8 @@ def generate_html_report(results, output_file):
                                     <td><strong>{length} bp</strong></td>
                                     <td><span class="badge badge-{"success" if avg_qual >= 30 else "warning" if avg_qual >= 20 else "fail"}">Q {avg_qual:.1f}</span></td>
                                     <td><strong>{high_qual_pct:.1f}%</strong></td>
-                                    <td>{result.get('high_quality_bases', 0)} / {length}</td>
-                                    <td>{result.get('low_quality_bases', 0)} / {length}</td>
+                                    <td>{result.get("high_quality_bases", 0)} / {length}</td>
+                                    <td>{result.get("low_quality_bases", 0)} / {length}</td>
                                     <td><span class="badge badge-{status_class}">{status_upper}</span></td>
                                 </tr>
                             </tbody>
@@ -774,9 +987,23 @@ def generate_html_report(results, output_file):
                     <!-- Quality Overview Heatmap -->
                     <div class="quality-overview">
                         <div class="quality-overview-label">Quality Distribution Across Sequence</div>
-                        {generate_quality_heatmap(result.get('quality_scores', []))}
+                        {generate_quality_heatmap(result.get("quality_scores", []))}
                     </div>
 """
+
+        # Caption: how many bases were trimmed at each end (shown for every read)
+        if "trim_start" in result:
+            caption = (
+                f"Grey shading marks the trimmed ends: {result['trim_start']} bases at the 5' end "
+                f"and {result['trim_end']} bases at the 3' end."
+            )
+            if status != "PASS":
+                caption += " This read failed QC, so this trim is shown for information only and the read is not written to passed_sequences.fasta."
+            trace_caption = f"""
+                    <p class="chromatogram-caption" style="margin-top: 0.5rem;">{caption}</p>
+"""
+        else:
+            trace_caption = ""
 
         # Add interactive chromatogram if trace data available
         if "trace_data" in result and result["trace_data"]:
@@ -789,13 +1016,13 @@ def generate_html_report(results, output_file):
                         <div class="chromatogram-header">
                             <h4 class="chromatogram-title">🔬 Interactive Chromatogram Viewer</h4>
                             <div class="chromatogram-meta">
-                                <span>Drag slider to explore • Full sequence: {len(trace_data['sequence'])} bases</span>
+                                <span>Drag slider to explore • Full sequence: {len(trace_data["sequence"])} bases</span>
                             </div>
                         </div>
 
                         <div class="chromatogram-viewer">
                             <!-- Canvas for rendering traces -->
-                            <canvas id="chromato-canvas-{filename.replace('.', '_').replace('-', '_')}"
+                            <canvas id="chromato-canvas-{filename.replace(".", "_").replace("-", "_")}"
                                     width="1400"
                                     height="350"
                                     style="width: 100%; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: white; cursor: crosshair;">
@@ -804,35 +1031,35 @@ def generate_html_report(results, output_file):
                             <!-- Navigation Controls -->
                             <div class="chromato-controls">
                                 <div class="control-group">
-                                    <button class="btn btn-nav" onclick="moveChromatogram('{filename.replace('.', '_').replace('-', '_')}', -20)">
+                                    <button class="btn btn-nav" onclick="moveChromatogram('{filename.replace(".", "_").replace("-", "_")}', -20)">
                                         ⏮️ Back 20
                                     </button>
-                                    <button class="btn btn-nav" onclick="moveChromatogram('{filename.replace('.', '_').replace('-', '_')}', 20)">
+                                    <button class="btn btn-nav" onclick="moveChromatogram('{filename.replace(".", "_").replace("-", "_")}', 20)">
                                         Forward 20 ⏭️
                                     </button>
-                                    <button class="btn btn-secondary" onclick="resetChromatogram('{filename.replace('.', '_').replace('-', '_')}')">
+                                    <button class="btn btn-secondary" onclick="resetChromatogram('{filename.replace(".", "_").replace("-", "_")}')">
                                         🔄 Reset
                                     </button>
                                 </div>
 
                                 <div class="slider-group">
-                                    <label for="chromato-slider-{filename.replace('.', '_').replace('-', '_')}" style="font-weight: 600; margin-right: 1rem; font-size: 0.95rem; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
-                                        <span id="chromato-position-{filename.replace('.', '_').replace('-', '_')}" style="font-size: 0.95rem;">
+                                    <label for="chromato-slider-{filename.replace(".", "_").replace("-", "_")}" style="font-weight: 600; margin-right: 1rem; font-size: 0.95rem; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                                        <span id="chromato-position-{filename.replace(".", "_").replace("-", "_")}" style="font-size: 0.95rem;">
                                             <span style="color: var(--purple);">📍 Base:</span>
                                             <span style="color: var(--text-primary); font-weight: 700;">50-110</span>
-                                            <span style="color: var(--text-secondary);"> (of {len(trace_data['sequence'])})</span>
+                                            <span style="color: var(--text-secondary);"> (of {len(trace_data["sequence"])})</span>
                                             <span style="margin: 0 0.5rem; color: var(--text-secondary);">•</span>
                                             <span style="color: var(--cyan); font-weight: 600;">Trace:</span>
                                             <span style="color: var(--text-primary); font-weight: 700;">Loading...</span>
                                         </span>
                                     </label>
                                     <input type="range"
-                                           id="chromato-slider-{filename.replace('.', '_').replace('-', '_')}"
+                                           id="chromato-slider-{filename.replace(".", "_").replace("-", "_")}"
                                            class="chromato-slider"
                                            min="0"
-                                           max="{max(0, len(trace_data['sequence']) - 60)}"
+                                           max="{max(0, len(trace_data["sequence"]) - 60)}"
                                            value="50"
-                                           oninput="updateChromatogram('{filename.replace('.', '_').replace('-', '_')}', this.value)"
+                                           oninput="updateChromatogram('{filename.replace(".", "_").replace("-", "_")}', this.value)"
                                            style="width: 100%; max-width: 600px;">
                                 </div>
                             </div>
@@ -851,18 +1078,18 @@ def generate_html_report(results, output_file):
                     <!-- JavaScript for this chromatogram -->
                     <script>
                         // Store trace data for this sample
-                        window.traceData_{filename.replace('.', '_').replace('-', '_')} = {trace_data_json};
+                        window.traceData_{filename.replace(".", "_").replace("-", "_")} = {trace_data_json};
 
                         // Initialize the chromatogram viewer
                         // Check if DOM is already loaded (for inline scripts executed after DOMContentLoaded)
                         if (document.readyState === 'loading') {{
                             // DOM is still loading, add event listener
                             document.addEventListener('DOMContentLoaded', function() {{
-                                renderChromatogram('{filename.replace('.', '_').replace('-', '_')}', 50);
+                                renderChromatogram('{filename.replace(".", "_").replace("-", "_")}', 50);
                             }});
                         }} else {{
                             // DOM is already loaded, render immediately
-                            renderChromatogram('{filename.replace('.', '_').replace('-', '_')}', 50);
+                            renderChromatogram('{filename.replace(".", "_").replace("-", "_")}', 50);
                         }}
                     </script>
 """
@@ -873,11 +1100,11 @@ def generate_html_report(results, output_file):
                     <div class="chromatogram-wrapper">
                         <div class="chromatogram-header">
                             <h4 class="chromatogram-title">Chromatogram View</h4>
-                            <div class="chromatogram-meta">Showing bases 50-200 (middle region)</div>
+                            <div class="chromatogram-meta">Showing a middle region of the read</div>
                         </div>
                         <div class="chromatogram-viewer">
                             <div class="chromatogram-canvas-container">
-                                <img src="data:image/png;base64,{result['chromatogram_img']}"
+                                <img src="data:image/png;base64,{result["chromatogram_img"]}"
                                      alt="Chromatogram for {filename}"
                                      class="chromatogram-image">
                             </div>
@@ -885,9 +1112,11 @@ def generate_html_report(results, output_file):
                     </div>
 """
 
+        html += trace_caption
+
         # Add full sequence
-        sequence = result.get('sequence', 'N/A')
-        if sequence and sequence != 'N/A':
+        sequence = result.get("sequence", "N/A")
+        if sequence and sequence != "N/A":
             html += f"""
                     <!-- Full Sequence -->
                     <h4 style="margin-top: 1.5rem;">Full Sequence ({len(sequence)} bp)</h4>
@@ -913,7 +1142,7 @@ def generate_html_report(results, output_file):
 
             <h4>Why do some sequences fail?</h4>
             <ul>
-                <li><strong>Too short:</strong> Sequences under 500bp may not provide enough information for species identification</li>
+                <li><strong>Too short:</strong> A short sequence may not provide enough information for species identification</li>
                 <li><strong>Low quality:</strong> Poor chromatogram peaks can lead to incorrect base calls</li>
                 <li><strong>Contamination:</strong> Mixed signals from multiple DNA sources</li>
                 <li><strong>Degraded DNA:</strong> Old or improperly stored samples</li>
@@ -946,26 +1175,38 @@ def generate_html_report(results, output_file):
 </html>
 """
 
-    with open(output_file, 'w') as f:
+    with open(output_file, "w") as f:
         f.write(html)
+
 
 def main():
     """Main QC function"""
     # Parse arguments
     parser = argparse.ArgumentParser(
-        description='Quality Control for Sanger Chromatograms',
+        description="Quality Control for Sanger Chromatograms",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python qc_chromatograms.py data/my_sequences/
-  python qc_chromatograms.py data/my_sequences/ results/ --open
-        """
+  python3 modules/quality_control/qc_chromatograms.py data/my_sequences/ results/qc
+  python3 modules/quality_control/qc_chromatograms.py data/my_sequences/ results/qc --trace-examples data/trace_examples.tsv
+        """,
     )
-    parser.add_argument('input_dir', type=str, help='Directory containing .ab1 files')
-    parser.add_argument('output_dir', type=str, nargs='?', default='results',
-                       help='Output directory for results (default: results/)')
-    parser.add_argument('--open', action='store_true',
-                       help='Automatically open HTML report in web browser')
+    parser.add_argument("input_dir", type=str, help="Directory containing .ab1 files")
+    parser.add_argument(
+        "output_dir",
+        type=str,
+        nargs="?",
+        default="results",
+        help="Output directory for results (default: results/)",
+    )
+    parser.add_argument(
+        "--trace-examples",
+        type=str,
+        default=None,
+        help="TSV listing trace problem examples "
+        "(columns: read, problem, start, end, note; "
+        "default: data/trace_examples.tsv in the repository)",
+    )
 
     args = parser.parse_args()
 
@@ -975,7 +1216,7 @@ Examples:
 
     # Header
     print_header("DNA BARCODING QUALITY CONTROL")
-    print_info(f"Analyzing Sanger chromatograms (.ab1 files)", indent=False)
+    print_info("Analyzing Sanger chromatograms (.ab1 files)", indent=False)
     print_info(f"Input: {input_dir}", indent=False)
     print_info(f"Output: {output_dir}", indent=False)
 
@@ -991,11 +1232,11 @@ Examples:
     # Sort files to group forward/reverse pairs together
     def sort_key(filepath):
         stem = filepath.stem
-        parts = stem.rsplit('_', 1)
+        parts = stem.rsplit("_", 1)
         if len(parts) == 2:
             sample_name, direction = parts
             return (sample_name, direction)
-        return (stem, '')
+        return (stem, "")
 
     ab1_files = sorted(ab1_files, key=sort_key)
     print_success(f"Found {len(ab1_files)} chromatogram files")
@@ -1003,8 +1244,8 @@ Examples:
         print_info(f"• {f.name}")
 
     # Step 2: Analyze each file
-    print_step(2, 3, f"Analyzing chromatograms")
-    print_info("Checking sequence quality, length, and reading frames...")
+    print_step(2, 3, "Analyzing chromatograms")
+    print_info("Checking sequence quality...")
 
     results = []
     passed_sequences = []
@@ -1015,26 +1256,38 @@ Examples:
         results.append(result)
 
         # Save passed sequences to FASTA (using trimmed sequence)
-        if result['qc_status'] == "PASS" and 'trimmed_sequence' in result:
-            passed_sequences.append({
-                'id': ab1_file.stem,
-                'seq': result['trimmed_sequence']
-            })
+        if result["qc_status"] == "PASS" and "trimmed_sequence" in result:
+            passed_sequences.append(
+                {"id": ab1_file.stem, "seq": result["trimmed_sequence"]}
+            )
             # Log with trimming info
             trim_info = ""
-            if result['bases_trimmed'] > 0:
+            if result["bases_trimmed"] > 0:
                 trim_info = f", trimmed {result['bases_trimmed']}bp from ends"
-            print_info(f"    ✓ PASSED (length: {result['trimmed_length']} bp{trim_info}, avg quality: {result['avg_quality']:.1f})", indent=True)
+            print_info(
+                f"    ✓ PASSED (length: {result['trimmed_length']} bp{trim_info}, avg quality: {result['avg_quality']:.1f})",
+                indent=True,
+            )
         else:
-            print_info(f"    ✗ FAILED ({result.get('fail_reason', 'Unknown reason')})", indent=True)
+            print_info(
+                f"    ✗ FAILED ({result.get('fail_reason', 'Unknown reason')})",
+                indent=True,
+            )
 
     # Show trimming summary
-    total_trimmed = sum(r.get('bases_trimmed', 0) for r in results if r['qc_status'] == "PASS")
+    total_trimmed = sum(
+        r.get("bases_trimmed", 0) for r in results if r["qc_status"] == "PASS"
+    )
     if total_trimmed > 0:
         print_info("")
         print_info("📋 End Trimming Summary:", indent=False)
-        print_info("   Low-quality bases were trimmed from sequence ends.", indent=False)
-        print_info("   This is normal for Sanger sequencing (quality drops at 3' end).", indent=False)
+        print_info(
+            "   Low-quality bases were trimmed from sequence ends.", indent=False
+        )
+        print_info(
+            "   This is normal for Sanger sequencing (quality drops at 3' end).",
+            indent=False,
+        )
         print_info(f"   Total bases trimmed: {total_trimmed} bp", indent=False)
         print_info("")
 
@@ -1044,27 +1297,33 @@ Examples:
     # HTML report
     html_file = output_dir / "qc_report.html"
     print_info("Creating HTML report with chromatogram visualizations...")
-    generate_html_report(results, html_file)
+    trace_examples_path = (
+        Path(args.trace_examples)
+        if args.trace_examples
+        else Path(__file__).parent.parent.parent / "data" / "trace_examples.tsv"
+    )
+    trace_panels = build_trace_panels(trace_examples_path, input_dir)
+    generate_html_report(results, html_file, trace_panels=trace_panels)
     print_success(f"HTML report: {html_file}")
 
     # JSON report
     json_file = output_dir / "qc_results.json"
-    with open(json_file, 'w') as f:
+    with open(json_file, "w") as f:
         json.dump(results, f, indent=2)
     print_success(f"JSON data: {json_file}")
 
     # FASTA file for passed sequences
     if passed_sequences:
         fasta_file = output_dir / "passed_sequences.fasta"
-        with open(fasta_file, 'w') as f:
+        with open(fasta_file, "w") as f:
             for seq in passed_sequences:
                 f.write(f">{seq['id']}\n{seq['seq']}\n")
         print_success(f"Passed sequences: {fasta_file}")
 
     # Final Summary
-    passed = sum(1 for r in results if r['qc_status'] == "PASS")
-    failed = sum(1 for r in results if r['qc_status'] == "FAIL")
-    errors = sum(1 for r in results if r['qc_status'] == "ERROR")
+    passed = sum(1 for r in results if r["qc_status"] == "PASS")
+    failed = sum(1 for r in results if r["qc_status"] == "FAIL")
+    errors = sum(1 for r in results if r["qc_status"] == "ERROR")
 
     print_header("QUALITY CONTROL COMPLETE")
     print_info(f"Total sequences analyzed: {len(results)}", indent=False)
@@ -1086,13 +1345,6 @@ Examples:
         print_info("   (No sequences passed QC)", indent=False)
     print("=" * 70 + "\n")
 
-    # Auto-open browser if requested
-    if args.open:
-        print_info("Opening HTML report in your web browser...", indent=False)
-        if open_in_browser(html_file):
-            print_success("Report opened successfully")
-        else:
-            print_info(f"Please open manually: {html_file.resolve()}", indent=False)
 
 if __name__ == "__main__":
     main()
