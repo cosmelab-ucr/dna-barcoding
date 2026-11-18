@@ -151,16 +151,6 @@
     border-left-color: var(--purple);
 }
 
-.section-phylogeny {
-    background: var(--bg-pink-light);
-    border-left-color: var(--pink);
-}
-
-.section-phylogeny h2 {
-    color: var(--pink);
-    border-bottom-color: var(--pink);
-}
-
 .section-blast {
     background: var(--bg-orange-light);
     border-left-color: var(--orange);
