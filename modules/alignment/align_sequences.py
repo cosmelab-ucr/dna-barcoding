@@ -1,96 +1,89 @@
 #!/usr/bin/env python3
 """
 Sequence Alignment with MAFFT
-Aligns sequences and generates visualization
+Combines your consensus sequences with the reference sequences, aligns them,
+and generates a visualization.
 """
 
-import os
-import sys
 import subprocess
+import sys
+import time
+from collections import deque
 from pathlib import Path
-from Bio import SeqIO, AlignIO
-import json
+
+from Bio import AlignIO, SeqIO
+from rich.console import Console
+from rich.live import Live
+from rich.text import Text
 
 # Add parent directory to path to import Rich utilities
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from rich_utils import print_header, print_step, print_success, print_info, print_error, print_complete, get_spinner
+from rich_utils import print_error, print_success  # noqa: E402
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+DEFAULT_REFERENCES = (
+    REPO_ROOT / "data" / "reference_sequences" / "socal_mosquitoes.fasta"
+)
+MAX_DISPLAY_SEQS = (
+    20  # this report shows at most this many sequences (max_seqs setting)
+)
+
+
+def combine_fasta(consensus_fasta, reference_fasta, combined_fasta):
+    """Write the consensus records first, then the references (like `cat a b > c`)."""
+    with open(combined_fasta, "w") as out:
+        for source in (consensus_fasta, reference_fasta):
+            text = Path(source).read_text()
+            if text and not text.endswith("\n"):
+                text += "\n"
+            out.write(text)
+    return len(list(SeqIO.parse(consensus_fasta, "fasta"))), len(
+        list(SeqIO.parse(reference_fasta, "fasta"))
+    )
+
 
 def run_mafft(input_fasta, output_aligned, num_sequences):
-    """Run MAFFT alignment with progress feedback"""
-    import time
-
-    # Import Rich console for live display
-    try:
-        from rich.console import Console
-        from rich.live import Live
-        from rich.spinner import Spinner
-        from rich.text import Text
-        console = Console(force_terminal=True)
-        RICH_AVAILABLE = True
-    except ImportError:
-        RICH_AVAILABLE = False
-
+    """Run MAFFT alignment, reading its messages while it runs"""
     start_time = time.time()
+    console = Console(force_terminal=True)
+    last_lines = deque(maxlen=10)
 
-    if RICH_AVAILABLE:
-        # Show animated spinner during MAFFT
-        with Live(console=console, refresh_per_second=10) as live:
-            try:
-                # Update display while MAFFT runs
-                spinner_chars = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-                frame = 0
-
-                # Start MAFFT process
-                with open(output_aligned, 'w') as outfile:
-                    process = subprocess.Popen(
-                        ['mafft', '--auto', str(input_fasta)],
-                        stdout=outfile,
-                        stderr=subprocess.PIPE,
-                        text=True
+    try:
+        with open(output_aligned, "w") as outfile:
+            process = subprocess.Popen(
+                ["mafft", "--auto", str(input_fasta)],
+                stdout=outfile,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            with Live(console=console, refresh_per_second=10) as live:
+                for line in process.stderr:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    last_lines.append(line)
+                    elapsed = time.time() - start_time
+                    live.update(
+                        Text(
+                            f"  Aligning {num_sequences} sequences... ({elapsed:.0f}s) {line[:60]}",
+                            style="bold cyan",
+                        )
                     )
+            process.wait()
+    except FileNotFoundError:
+        print_error("MAFFT not found. Please install MAFFT.")
+        return False
 
-                    # Animate while waiting
-                    while process.poll() is None:
-                        elapsed = time.time() - start_time
-                        char = spinner_chars[frame % len(spinner_chars)]
-                        live.update(Text(f"  {char} 📐 Aligning {num_sequences} sequences... ({elapsed:.0f}s)", style="bold cyan"))
-                        frame += 1
-                        time.sleep(0.1)
+    if process.returncode != 0:
+        print_error("MAFFT failed. Last messages from MAFFT:")
+        for line in last_lines:
+            print(f"  {line}")
+        return False
 
-                    # Check result
-                    if process.returncode != 0:
-                        stderr = process.stderr.read()
-                        print_error(f"MAFFT failed: {stderr}")
-                        return False
+    elapsed = time.time() - start_time
+    print_success(f"Alignment complete in {elapsed:.1f}s: {output_aligned}")
+    return True
 
-                elapsed = time.time() - start_time
-                print_success(f"Alignment complete in {elapsed:.1f}s: {output_aligned}")
-                return True
-
-            except FileNotFoundError:
-                print_error("MAFFT not found. Please install MAFFT.")
-                return False
-    else:
-        # Fallback without Rich
-        print(f"  📐 Aligning {num_sequences} sequences (please wait)...")
-        try:
-            with open(output_aligned, 'w') as outfile:
-                result = subprocess.run(
-                    ['mafft', '--auto', str(input_fasta)],
-                    stdout=outfile,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    check=True
-                )
-            elapsed = time.time() - start_time
-            print_success(f"Alignment complete in {elapsed:.1f}s: {output_aligned}")
-            return True
-        except subprocess.CalledProcessError as e:
-            print_error(f"MAFFT failed: {e.stderr}")
-            return False
-        except FileNotFoundError:
-            print_error("MAFFT not found. Please install MAFFT.")
-            return False
 
 def generate_alignment_stats(alignment_file):
     """Generate alignment statistics"""
@@ -99,21 +92,26 @@ def generate_alignment_stats(alignment_file):
     stats = {
         "num_sequences": len(alignment),
         "alignment_length": alignment.get_alignment_length(),
-        "sequences": []
+        "sequences": [],
     }
 
     for record in alignment:
         seq_stats = {
             "id": record.id,
-            "length": len(str(record.seq).replace('-', '')),
-            "gaps": str(record.seq).count('-'),
-            "percent_gaps": round(100 * str(record.seq).count('-') / len(record.seq), 2)
+            "length": len(str(record.seq).replace("-", "")),
+            "gaps": str(record.seq).count("-"),
+            "percent_gaps": round(
+                100 * str(record.seq).count("-") / len(record.seq), 2
+            ),
         }
         stats["sequences"].append(seq_stats)
 
     return stats
 
-def generate_visual_alignment(alignment_file, max_seqs=20, chunk_size=100):
+
+def generate_visual_alignment(
+    alignment_file, max_seqs=MAX_DISPLAY_SEQS, chunk_size=100
+):
     """Generate heatmap-style visual alignment with grayscale conservation boxes"""
     alignment = AlignIO.read(alignment_file, "fasta")
 
@@ -126,7 +124,7 @@ def generate_visual_alignment(alignment_file, max_seqs=20, chunk_size=100):
     for i in range(aln_length):
         column = alignment[:, i]
         # Position is conserved if all non-gap characters are the same
-        bases = [b for b in column if b != '-']
+        bases = [b for b in column if b != "-"]
         if bases:
             most_common = max(set(bases), key=bases.count)
             conservation_rate = bases.count(most_common) / len(bases)
@@ -139,7 +137,7 @@ def generate_visual_alignment(alignment_file, max_seqs=20, chunk_size=100):
     for chunk_start in range(0, aln_length, chunk_size):
         chunk_end = min(chunk_start + chunk_size, aln_length)
 
-        chunk_html = f'<div class="alignment-chunk"><div class="position-header">Position {chunk_start+1}-{chunk_end}</div>'
+        chunk_html = f'<div class="alignment-chunk"><div class="position-header">Position {chunk_start + 1}-{chunk_end}</div>'
 
         for record in display_seqs:
             seq_chunk = str(record.seq[chunk_start:chunk_end])
@@ -151,51 +149,58 @@ def generate_visual_alignment(alignment_file, max_seqs=20, chunk_size=100):
                 cons = conservation[pos]
 
                 # Determine conservation class based on rate
-                if base == '-':
-                    box_class = 'gap-box'
+                if base == "-":
+                    box_class = "gap-box"
                 elif cons >= 0.95:
-                    box_class = 'cons-100'
+                    box_class = "cons-100"
                 elif cons >= 0.90:
-                    box_class = 'cons-90'
+                    box_class = "cons-90"
                 elif cons >= 0.80:
-                    box_class = 'cons-80'
+                    box_class = "cons-80"
                 elif cons >= 0.70:
-                    box_class = 'cons-70'
+                    box_class = "cons-70"
                 elif cons >= 0.60:
-                    box_class = 'cons-60'
+                    box_class = "cons-60"
                 elif cons >= 0.50:
-                    box_class = 'cons-50'
+                    box_class = "cons-50"
                 elif cons >= 0.40:
-                    box_class = 'cons-40'
+                    box_class = "cons-40"
                 elif cons >= 0.30:
-                    box_class = 'cons-30'
+                    box_class = "cons-30"
                 elif cons >= 0.20:
-                    box_class = 'cons-20'
+                    box_class = "cons-20"
                 else:
-                    box_class = 'cons-10'
+                    box_class = "cons-10"
 
-                formatted_seq += f'<span class="base-box {box_class}" title="{base.upper()} (conservation: {cons*100:.0f}%)">{base.upper()}</span>'
+                formatted_seq += f'<span class="base-box {box_class}" title="{base.upper()} (conservation: {cons * 100:.0f}%)">{base.upper()}</span>'
 
-            formatted_seq += '</div>'
+            formatted_seq += "</div>"
 
             # Truncate long IDs
-            seq_id = record.id[:28] + '...' if len(record.id) > 28 else record.id
+            seq_id = record.id[:28] + "..." if len(record.id) > 28 else record.id
             chunk_html += f'<div class="alignment-row"><span class="seq-id">{seq_id}</span>{formatted_seq}</div>'
 
-        chunk_html += '</div>'
+        chunk_html += "</div>"
         html_chunks.append(chunk_html)
 
-    return '\n'.join(html_chunks)
+    return "\n".join(html_chunks)
+
 
 def generate_html_report(stats, alignment_file, output_file):
     """Generate comprehensive HTML report with visual alignment using new design system"""
     from datetime import datetime
-    from pathlib import Path
 
     visual_alignment = generate_visual_alignment(alignment_file)
+    display_note = ""
+    if stats["num_sequences"] > MAX_DISPLAY_SEQS:
+        display_note = f"<p><em>The picture below shows the first {MAX_DISPLAY_SEQS} of {stats['num_sequences']} sequences. All sequences are in aligned_sequences.fasta.</em></p>"
 
     # Calculate metrics
-    avg_gaps = sum(s['percent_gaps'] for s in stats['sequences']) / len(stats['sequences']) if stats['sequences'] else 0
+    avg_gaps = (
+        sum(s["percent_gaps"] for s in stats["sequences"]) / len(stats["sequences"])
+        if stats["sequences"]
+        else 0
+    )
 
     # Read CSS files and embed them
     project_root = Path(__file__).parent.parent.parent
@@ -347,20 +352,20 @@ def generate_html_report(stats, alignment_file, output_file):
     <!-- Report Header -->
     <header class="report-header">
         <h1>🧬 Sequence Alignment Report</h1>
-        <div class="progress-badge">Step 3 of 5</div>
+        <div class="progress-badge">Step 4 of 5</div>
         <div class="report-date">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</div>
     </header>
 
     <!-- Summary Dashboard -->
     <section class="summary-dashboard">
         <div class="metric-card metric-primary">
-            <div class="metric-value">{stats['num_sequences']}</div>
+            <div class="metric-value">{stats["num_sequences"]}</div>
             <div class="metric-label">Sequences Aligned</div>
             <div class="metric-icon">🧬</div>
         </div>
 
         <div class="metric-card metric-success">
-            <div class="metric-value">{stats['alignment_length']}</div>
+            <div class="metric-value">{stats["alignment_length"]}</div>
             <div class="metric-label">Alignment Length (bp)</div>
             <div class="metric-icon">📏</div>
         </div>
@@ -387,9 +392,9 @@ def generate_html_report(stats, alignment_file, output_file):
             <div class="info-box info-tip">
                 <strong>💡 Reading the Heatmap Alignment:</strong>
                 <ul>
-                    <li><strong>Dark boxes (black/dark gray):</strong> Highly conserved positions (90-100% identical across sequences)</li>
-                    <li><strong>Medium gray boxes:</strong> Moderately conserved (50-90% identical)</li>
-                    <li><strong>Light gray boxes:</strong> Variable positions (&lt;50% identical)</li>
+                    <li><strong>Dark boxes (black/dark gray):</strong> Highly conserved positions (display setting: conservation of 90% or more)</li>
+                    <li><strong>Medium gray boxes:</strong> Moderately conserved (display setting: 50% to under 90%)</li>
+                    <li><strong>Light gray boxes:</strong> Variable positions (display setting: under 50%)</li>
                     <li><strong>Pink boxes:</strong> Gaps (-) representing insertions/deletions</li>
                     <li><strong>Hover over any box:</strong> See the base letter and conservation %</li>
                 </ul>
@@ -420,7 +425,7 @@ def generate_html_report(stats, alignment_file, output_file):
             </div>
 
             <h3>Visual Alignment</h3>
-            <p><em>Scroll horizontally to view the full alignment. Hover over boxes to see base and conservation %. Alignment shown in 100bp chunks.</em></p>
+            {display_note}<p><em>Scroll horizontally to view the full alignment. Hover over boxes to see base and conservation %. Alignment shown in 100bp chunks.</em></p>
 
             {visual_alignment}
 
@@ -437,13 +442,19 @@ def generate_html_report(stats, alignment_file, output_file):
                 <tbody>
 """
 
-    for seq in stats['sequences']:
-        row_class = "row-pass" if seq['percent_gaps'] < 5 else "row-warning" if seq['percent_gaps'] < 10 else "row-fail"
+    for seq in stats["sequences"]:
+        row_class = (
+            "row-pass"
+            if seq["percent_gaps"] < 5
+            else "row-warning"
+            if seq["percent_gaps"] < 10
+            else "row-fail"
+        )
         html += f"""                    <tr class="{row_class}">
-                        <td><code>{seq['id']}</code></td>
-                        <td>{seq['length']}</td>
-                        <td>{seq['gaps']}</td>
-                        <td><span class="badge badge-{"success" if seq['percent_gaps'] < 5 else "warning" if seq['percent_gaps'] < 10 else "fail"}">{seq['percent_gaps']}%</span></td>
+                        <td><code>{seq["id"]}</code></td>
+                        <td>{seq["length"]}</td>
+                        <td>{seq["gaps"]}</td>
+                        <td><span class="badge badge-{"success" if seq["percent_gaps"] < 5 else "warning" if seq["percent_gaps"] < 10 else "fail"}">{seq["percent_gaps"]}%</span></td>
                     </tr>
 """
 
@@ -462,7 +473,6 @@ def generate_html_report(stats, alignment_file, output_file):
 
             <h4>Why align sequences?</h4>
             <ul>
-                <li><strong>Phylogenetic analysis:</strong> Alignments are required for building evolutionary trees</li>
                 <li><strong>Identify conserved regions:</strong> Find functionally important DNA regions shared across species</li>
                 <li><strong>Compare sequences:</strong> See how your samples relate to reference sequences</li>
             </ul>
@@ -479,64 +489,75 @@ def generate_html_report(stats, alignment_file, output_file):
             </ul>
 
             <h4>Conserved vs Variable Positions</h4>
-            <p>Conserved positions (UPPERCASE) show ≥80% identity across all sequences, indicating functionally important or slowly-evolving regions. Variable positions (lowercase) may represent neutral mutations or rapidly-evolving regions.</p>
+            <p>Each box is shaded by the share of sequences at that position that carry the most common base. Dark boxes mark positions where nearly all sequences agree (slowly-evolving regions). Light boxes mark positions where the sequences differ, which may be neutral mutations or rapidly-evolving regions. The shading thresholds are this program's display settings, listed under Reading the Heatmap Alignment.</p>
         </div>
     </footer>
 </body>
 </html>"""
 
-    with open(output_file, 'w') as f:
+    with open(output_file, "w") as f:
         f.write(html)
+
 
 def main():
     """Main alignment function"""
-    if len(sys.argv) < 2:
-        print("Usage: python align_sequences.py <input_fasta> [output_directory]")
-        print("Example: python align_sequences.py results/passed_sequences.fasta results/")
+    args = sys.argv[1:]
+    references = DEFAULT_REFERENCES
+    if "--references" in args:
+        k = args.index("--references")
+        if k + 1 >= len(args):
+            print("--references needs a FASTA file.")
+            sys.exit(1)
+        references = Path(args[k + 1])
+        del args[k : k + 2]
+    if len(args) < 2:
+        print(
+            "Usage: python3 modules/alignment/align_sequences.py CONSENSUS_FASTA OUTPUT_DIR [--references REF_FASTA]"
+        )
         sys.exit(1)
 
-    input_fasta = Path(sys.argv[1])
-    output_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("results")
+    consensus_fasta = Path(args[0])
+    output_dir = Path(args[1])
+
+    if not consensus_fasta.exists():
+        print("No consensus sequences found. Run ./run-analysis.sh consensus first.")
+        sys.exit(1)
+    if not references.exists():
+        print(f"Reference file not found: {references}")
+        sys.exit(1)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    if not input_fasta.exists():
-        print(f"Input file not found: {input_fasta}")
+    # Combine consensus sequences with the references
+    combined_file = output_dir / "combined_with_references.fasta"
+    n_samples, n_refs = combine_fasta(consensus_fasta, references, combined_file)
+    total = n_samples + n_refs
+    print(f"Combined {total} sequences: {n_samples} samples + {n_refs} references")
+    if total < 2:
+        print(f"Need at least 2 sequences for alignment. Found: {total}")
         sys.exit(1)
-
-    # Check number of sequences
-    sequences = list(SeqIO.parse(input_fasta, "fasta"))
-    if len(sequences) < 2:
-        print(f"Need at least 2 sequences for alignment. Found: {len(sequences)}")
-        sys.exit(1)
-
-    print(f"Found {len(sequences)} sequences to align")
 
     # Run MAFFT
     aligned_file = output_dir / "aligned_sequences.fasta"
-    if not run_mafft(input_fasta, aligned_file, len(sequences)):
+    if not run_mafft(combined_file, aligned_file, total):
         sys.exit(1)
 
     # Generate statistics
     print("\nGenerating alignment statistics...")
     stats = generate_alignment_stats(aligned_file)
 
-    # Save JSON stats
-    json_file = output_dir / "alignment_stats.json"
-    with open(json_file, 'w') as f:
-        json.dump(stats, f, indent=2)
-    print(f"Statistics saved: {json_file}")
-
     # Generate HTML report
     html_file = output_dir / "alignment_report.html"
     generate_html_report(stats, aligned_file, html_file)
     print(f"HTML report: {html_file}")
 
-    print(f"\nAlignment Summary:")
+    print("\nAlignment Summary:")
     print(f"  Sequences aligned: {stats['num_sequences']}")
     print(f"  Alignment length: {stats['alignment_length']} bp")
-    print(f"\nOutput files:")
+    print("\nOutput files:")
+    print(f"  - {combined_file}")
     print(f"  - {aligned_file}")
     print(f"  - {html_file}")
+
 
 if __name__ == "__main__":
     main()
