@@ -1,0 +1,53 @@
+# Results directory - Students generate their own results locally
+results/
+
+# Note: submission/ is NOT ignored - students commit submission/answers.json for grading
+
+# Answer key - instructors only (NOT for students!)
+.github/grading/answer_key.json
+
+# Instructor-only materials (not for students)
+.instructor/
+architecture.md
+github_classroom.md
+tracking/
+.tracking/
+docs/student_ux_demo.md
+student_data_raw/
+
+# Grading data (private - student grades)
+results/grading/
+
+# Note: .devcontainer/ MUST be tracked - Codespaces needs it!
+
+# Note: container/ is kept in git for GitHub Actions auto-build
+# Students don't need to interact with it
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+.dockerignore
+
+# Temporary files
+*.tmp
+*.bak
