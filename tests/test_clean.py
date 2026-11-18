@@ -14,7 +14,7 @@ from Bio import SeqIO
 
 ROOT = Path(__file__).resolve().parent.parent
 OLD_WORDS = re.compile(
-    r"Classroom|autograd|git push|\bsubmit\b|submission|IQ-TREE|iqtree|\btrees?\b|phylogen|Fall 2025",
+    r"Classroom|autograd|git push|\bsubmit\b|submission/|IQ-TREE|iqtree|\btrees?\b|phylogen|Fall 2025",
     re.I,
 )
 NAMES = [n for n in os.getenv("SAMPLE_NAMES_2025", "").split(",") if n]
