@@ -234,7 +234,6 @@ If you run a step too early, it tells you which step to run first, for example: 
 **What it does:**
 - Sends each consensus sequence to NCBI BLAST, which searches GenBank
 - Lists the top 5 hits for each sample in BLAST's own order, with percent identity and E-value
-- If NCBI does not answer, it says so in one sentence and builds the report from the saved results in `data/blast_saved/`
 
 **Output:** `results/blast/`
 - `blast_report.html`: the hits for every sample
@@ -320,8 +319,7 @@ dna-barcoding/
 ├── data/
 │   ├── class_reads/             # the class .ab1 reads (SMP01F_..., SMP01R_...)
 │   ├── reference_sequences/     # known mosquito COI sequences (see its README)
-│   ├── trace_examples.tsv       # the trace problems shown in step 1
-│   └── blast_saved/             # saved BLAST answers, used if NCBI does not answer
+│   └── trace_examples.tsv       # the trace problems shown in step 1
 ├── modules/                     # the Python programs behind each step
 │   ├── quality_control/
 │   ├── reading_frame/
@@ -396,7 +394,7 @@ After the five steps, you will be able to:
 - Every frame has a stop codon. Look at its trace in step 1: a read error near the stop is the usual cause.
 
 **`NCBI BLAST did not answer`**
-- The report uses the saved results in `data/blast_saved/` instead. Run `./run-analysis.sh blast` again later to ask NCBI directly.
+- Run `./run-analysis.sh blast` again.
 
 **BLAST returns no hits**
 - The sequence may be contamination or very poor quality. Check its trace in step 1 and its frame in step 2.

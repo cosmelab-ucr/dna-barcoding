@@ -4,7 +4,7 @@ Run in the Codespace from the repository root:
     python3 -m unittest discover -s tests -v
 
 The image has no pytest, so these use Python's own unittest (pytest also runs them).
-BLAST runs with --offline so the test does not depend on NCBI.
+BLAST is not run here: it asks NCBI over the internet.
 Pass and pair counts are checked only after the first Codespace run confirms them.
 """
 
@@ -36,13 +36,6 @@ class TestPipeline(unittest.TestCase):
         cls.runs = {}
         for step in ("qc", "frame", "consensus", "align"):
             cls.runs[step] = run("./run-analysis.sh", step)
-        cls.runs["blast"] = run(
-            "python3",
-            "modules/identification/identify_species.py",
-            "results/consensus/consensus_sequences.fasta",
-            "results/blast/",
-            "--offline",
-        )
 
     def check_ok(self, step):
         r = self.runs[step]
@@ -98,10 +91,6 @@ class TestPipeline(unittest.TestCase):
             if s.strip()
         }
         self.assertEqual(len(lengths), 1, "aligned sequences differ in length")
-
-    def test_blast_offline(self):
-        self.check_ok("blast")
-        self.assertTrue((RESULTS / "blast" / "blast_report.html").is_file())
 
 
 if __name__ == "__main__":
