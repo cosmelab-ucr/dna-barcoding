@@ -12,8 +12,8 @@ try:
     from rich.table import Table
     from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
     from rich.status import Status
+    from rich.text import Text
     from rich import box
-
     RICH_AVAILABLE = True
 except ImportError:
     RICH_AVAILABLE = False
@@ -140,7 +140,7 @@ def create_progress():
             TextColumn("[progress.description]{task.description}"),
             BarColumn(),
             TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-            console=console,
+            console=console
         )
     else:
         return None
@@ -148,7 +148,6 @@ def create_progress():
 
 class SimpleProgress:
     """Simple progress indicator for non-Rich environments."""
-
     def __init__(self, total: int, description: str = "Processing"):
         self.total = total
         self.current = 0
@@ -157,11 +156,7 @@ class SimpleProgress:
     def update(self, n: int = 1):
         self.current += n
         pct = (self.current / self.total) * 100
-        print(
-            f"\r  {self.description}: {self.current}/{self.total} ({pct:.0f}%)",
-            end="",
-            flush=True,
-        )
+        print(f"\r  {self.description}: {self.current}/{self.total} ({pct:.0f}%)", end="", flush=True)
         if self.current >= self.total:
             print()  # Newline at end
 
@@ -176,11 +171,8 @@ def get_spinner(message: str):
             def __enter__(self):
                 print(f"  {message}...")
                 return self
-
             def __exit__(self, *args):
                 pass
-
             def update(self, msg):
                 pass
-
         return DummySpinner()
