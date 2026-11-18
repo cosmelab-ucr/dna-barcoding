@@ -36,7 +36,6 @@ Instructor        Luciano Cosme, Department of Entomology
 | 5 | `./run-analysis.sh blast` | Which species is it? | Lining up sequences |
 | | `git log --oneline` | Where every change is recorded | Analysis you can repeat |
 | | `container/Dockerfile` | The computer your analysis runs on | Analysis you can repeat |
-| | `python3 questions.py` | Check what you understood | |
 
 ---
 
@@ -92,7 +91,6 @@ The **terminal** is the panel at the bottom of the Codespace. You type a command
 | `cd folder` | Move into a folder | `cd results` |
 | `cd ..` | Move up one folder | `cd ..` |
 | `./script.sh` | Run a script in this folder (`./` means "here") | `./run-analysis.sh qc` |
-| `python3 file.py` | Run a Python program | `python3 questions.py` |
 
 **Paths:** `results/qc/qc_report.html` means the file `qc_report.html` inside the folder `qc` inside the folder `results`. Every command in this guide is run from the repository folder, the one you are in when the Codespace opens. If you get lost, `cd /workspace` takes you back.
 
@@ -222,7 +220,6 @@ If you run a step too early, it tells you which step to run first, for example: 
 | `./run-analysis.sh align` | `results/consensus/consensus_sequences.fasta` | `results/alignment/` |
 | `./run-analysis.sh blast` | `results/consensus/consensus_sequences.fasta` | `results/blast/` |
 | `./run-analysis.sh` | all of the above | all of the above |
-| `python3 questions.py` | nothing | nothing |
 
 ---
 
@@ -265,24 +262,11 @@ The same recipe gives the same tools, so the same reads give the same results.
 
 ---
 
-## ❓ Questions
-
-When you have run the five steps:
-
-```bash
-python3 questions.py
-```
-
-It asks questions about each step, one at a time, and shows the explanation after each answer. For questions about your own results, it tells you where in the report to look.
-
----
-
 ## 📂 Repository Structure
 
 ```
 dna-barcoding/
 ├── run-analysis.sh              # one command per step
-├── questions.py                 # questions after the steps
 ├── data/
 │   ├── class_reads/             # the class .ab1 reads (SMP01F_..., SMP01R_...)
 │   ├── reference_sequences/     # known mosquito COI sequences (see its README)
