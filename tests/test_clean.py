@@ -14,20 +14,16 @@ from Bio import SeqIO
 
 ROOT = Path(__file__).resolve().parent.parent
 OLD_WORDS = re.compile(
-    r"Classroom|autograd|git push|submit|IQ-TREE|iqtree|\btrees?\b|phylogen|Fall 2025",
+    r"Classroom|autograd|git push|\bsubmit\b|submission|IQ-TREE|iqtree|\btrees?\b|phylogen|Fall 2025",
     re.I,
 )
 NAMES = [n for n in os.getenv("SAMPLE_NAMES_2025", "").split(",") if n]
 
 
-def repo_files():
+def repo_files(skip=(".git", "results", "tests")):
     for p in ROOT.rglob("*"):
         parts = p.relative_to(ROOT).parts
-        if (
-            p.is_file()
-            and parts[0] not in (".git", "results", "tests")
-            and "__pycache__" not in parts
-        ):
+        if p.is_file() and parts[0] not in skip and "__pycache__" not in parts:
             yield p
 
 
@@ -50,7 +46,7 @@ class TestClean(unittest.TestCase):
     @unittest.skipUnless(NAMES, "SAMPLE_NAMES_2025 not set")
     def test_no_2025_sample_names(self):
         found = []
-        for p in repo_files():
+        for p in repo_files(skip=(".git", "results")):
             rel = str(p.relative_to(ROOT))
             data = p.read_bytes()
             for name in NAMES:
