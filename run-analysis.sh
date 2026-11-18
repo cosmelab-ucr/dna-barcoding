@@ -1,101 +1,135 @@
 #!/bin/bash
-# DNA Barcoding Analysis - one command per step (GitHub Codespaces)
-#
-#   ./run-analysis.sh qc          Step 1: quality control and trimming
-#   ./run-analysis.sh frame       Step 2: reading frame and stop codons
-#   ./run-analysis.sh consensus   Step 3: forward + reverse into one sequence
-#   ./run-analysis.sh align       Step 4: align with the reference sequences (MAFFT)
-#   ./run-analysis.sh blast       Step 5: species identification (BLAST)
-#   ./run-analysis.sh             all five steps in this order
+# DNA Barcoding Analysis - Simple Workflow (Codespaces Version)
+# Run one step:        ./run-analysis.sh qc | frame | consensus | align | blast
+# Run all five steps:  ./run-analysis.sh
 
 set -e
 
 # Suppress Python deprecation warnings (BioPython pairwise2)
 export PYTHONWARNINGS="ignore::DeprecationWarning"
 
-READS="data/class_reads"
 OUTPUT_DIR="results"
-REFERENCES="data/reference_sequences/socal_mosquitoes.fasta"
+STEP="${1:-all}"
+
+case "$STEP" in
+  all | qc | frame | consensus | align | blast) ;;
+  *)
+    echo "✗ Unknown step: $STEP. Use qc, frame, consensus, align or blast (or nothing for all five)."
+    exit 1
+    ;;
+esac
+
+# true when this run includes the step
+run() { [ "$STEP" = all ] || [ "$STEP" = "$1" ]; }
 
 # Stop with one sentence when the input of a step is missing
 need() {
   if [ ! -s "$1" ]; then
-    echo "✗ $2 not found. Run ./run-analysis.sh $3 first."
+    echo "✗ $1 not found. Run ./run-analysis.sh $2 first."
     exit 1
   fi
 }
 
-step_qc() {
+# Create output directories automatically
+mkdir -p $OUTPUT_DIR/{qc,frame,consensus,alignment,blast}
+
+# Start logging
+LOG_FILE="$OUTPUT_DIR/analysis.log"
+exec > >(tee -a "$LOG_FILE") 2>&1
+echo "=== Analysis Started: $STEP ==="
+echo "☁️  Environment: GitHub Codespaces"
+echo "📝 Log file: $LOG_FILE"
+echo ""
+
+if [ "$STEP" = all ]; then
+  # Show beautiful welcome banner using Rich
+  python3 modules/show_welcome.py --welcome
+fi
+
+if run qc; then
+  # Show Step 1 banner
   python3 modules/show_welcome.py --step 1
-  mkdir -p "$OUTPUT_DIR/qc"
+
   python3 modules/quality_control/qc_chromatograms.py \
-    "$READS/" \
-    "$OUTPUT_DIR/qc/" \
+    data/class_reads/ \
+    $OUTPUT_DIR/qc/ \
     --trace-examples data/trace_examples.tsv
-  echo "✓ Step 1 complete! Report: $OUTPUT_DIR/qc/qc_report.html"
-}
 
-step_frame() {
-  need "$OUTPUT_DIR/qc/passed_sequences.fasta" "Passed reads" qc
+  echo "✓ Step 1 complete! Open: $OUTPUT_DIR/qc/qc_report.html"
+fi
+
+if run frame; then
+  need $OUTPUT_DIR/qc/passed_sequences.fasta qc
+
+  # Show Step 2 banner
   python3 modules/show_welcome.py --step 2
-  mkdir -p "$OUTPUT_DIR/frame"
+
   python3 modules/reading_frame/check_frame.py \
-    "$OUTPUT_DIR/qc/passed_sequences.fasta" \
-    "$OUTPUT_DIR/frame/"
-  echo "✓ Step 2 complete! Report: $OUTPUT_DIR/frame/frame_report.html"
-}
+    $OUTPUT_DIR/qc/passed_sequences.fasta \
+    $OUTPUT_DIR/frame/
 
-step_consensus() {
-  need "$OUTPUT_DIR/qc/passed_sequences.fasta" "Passed reads" qc
+  echo "✓ Step 2 complete! Open: $OUTPUT_DIR/frame/frame_report.html"
+fi
+
+if run consensus; then
+  need $OUTPUT_DIR/qc/passed_sequences.fasta qc
+
+  # Show Step 3 banner
   python3 modules/show_welcome.py --step 3
-  mkdir -p "$OUTPUT_DIR/consensus"
+
   python3 -W ignore::DeprecationWarning modules/consensus/create_consensus.py \
-    "$OUTPUT_DIR/qc/passed_sequences.fasta" \
-    "$OUTPUT_DIR/consensus/" \
-    --pairs-only
-  echo "✓ Step 3 complete! Report: $OUTPUT_DIR/consensus/consensus_report.html"
-}
+    $OUTPUT_DIR/qc/passed_sequences.fasta \
+    $OUTPUT_DIR/consensus/ \
+    --pairs-only 2>&1 | grep -v "BiopythonDeprecationWarning\|Bio.pairwise2\|warnings.warn"
 
-step_align() {
-  need "$OUTPUT_DIR/consensus/consensus_sequences.fasta" "Consensus sequences" consensus
+  echo "✓ Step 3 complete! Open: $OUTPUT_DIR/consensus/consensus_report.html"
+fi
+
+if run align; then
+  need $OUTPUT_DIR/consensus/consensus_sequences.fasta consensus
+
+  # Show Step 4 banner
   python3 modules/show_welcome.py --step 4
-  mkdir -p "$OUTPUT_DIR/alignment"
+
+  # Alignment: your consensus sequences plus the reference sequences
   python3 modules/alignment/align_sequences.py \
-    "$OUTPUT_DIR/consensus/consensus_sequences.fasta" \
-    "$OUTPUT_DIR/alignment/" \
-    --references "$REFERENCES"
-  echo "✓ Step 4 complete! Report: $OUTPUT_DIR/alignment/alignment_report.html"
-}
+    $OUTPUT_DIR/consensus/consensus_sequences.fasta \
+    $OUTPUT_DIR/alignment/ \
+    --references data/reference_sequences/socal_mosquitoes.fasta
 
-step_blast() {
-  need "$OUTPUT_DIR/consensus/consensus_sequences.fasta" "Consensus sequences" consensus
+  echo "✓ Step 4 complete! Open: $OUTPUT_DIR/alignment/alignment_report.html"
+fi
+
+if run blast; then
+  need $OUTPUT_DIR/consensus/consensus_sequences.fasta consensus
+
+  # Show Step 5 banner
   python3 modules/show_welcome.py --step 5
-  mkdir -p "$OUTPUT_DIR/blast"
-  python3 modules/identification/identify_species.py \
-    "$OUTPUT_DIR/consensus/consensus_sequences.fasta" \
-    "$OUTPUT_DIR/blast/"
-  echo "✓ Step 5 complete! Report: $OUTPUT_DIR/blast/blast_report.html"
-}
 
-case "${1:-all}" in
-  qc) step_qc ;;
-  frame) step_frame ;;
-  consensus) step_consensus ;;
-  align) step_align ;;
-  blast) step_blast ;;
-  all)
-    # Show beautiful welcome banner using Rich
-    python3 modules/show_welcome.py --welcome
-    step_qc
-    step_frame
-    step_consensus
-    step_align
-    step_blast
-    # Show completion banner using Rich
-    python3 modules/show_welcome.py --complete
-    ;;
-  *)
-    echo "✗ Unknown step: $1. Use one of: qc, frame, consensus, align, blast (or nothing for all five)."
-    exit 1
-    ;;
-esac
+  python3 modules/identification/identify_species.py \
+    $OUTPUT_DIR/consensus/consensus_sequences.fasta \
+    $OUTPUT_DIR/blast/
+
+  echo "✓ Step 5 complete! Open: $OUTPUT_DIR/blast/blast_report.html"
+fi
+
+if [ "$STEP" = all ]; then
+  # Show completion banner using Rich
+  python3 modules/show_welcome.py --complete
+
+  echo ""
+  echo "Your results are in: $OUTPUT_DIR/"
+  echo ""
+  echo "  qc/          - Quality control report"
+  echo "  frame/       - Reading frame check"
+  echo "  consensus/   - Consensus sequences"
+  echo "  alignment/   - Sequence alignment"
+  echo "  blast/       - Species identification"
+  echo ""
+fi
+
+echo "=== Analysis Completed: $STEP ==="
+
+# Clean ANSI color codes from log file for readability in text editors
+sed 's/\x1b\[[0-9;]*m//g' "$LOG_FILE" > "${LOG_FILE}.clean" && mv "${LOG_FILE}.clean" "$LOG_FILE"
+echo "Log saved to: $LOG_FILE"
