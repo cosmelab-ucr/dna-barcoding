@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from Bio import SeqIO
 from Bio.Blast import NCBIWWW, NCBIXML
+import signal
 import time
 import json
 from io import StringIO
@@ -52,6 +53,14 @@ FALLBACK_MESSAGE = "NCBI BLAST did not answer, so this report uses the saved res
 RANKING_NOTE = "BLAST ranks hits by score, so read every hit, not only the first, before naming a species."
 
 
+# This program's setting: stop waiting for NCBI after this many seconds and use the saved results
+NCBI_WAIT_SECONDS = 300
+
+
+def _no_answer(signum, frame):
+    raise TimeoutError(f"NCBI BLAST did not answer within {NCBI_WAIT_SECONDS} seconds")
+
+
 def blast_sequence(sequence, seq_id, show_progress=True, xml_file=None, saved_dir=None):
     """BLAST a single sequence against GenBank (or read a saved XML from saved_dir)"""
     start_time = time.time()
@@ -61,9 +70,14 @@ def blast_sequence(sequence, seq_id, show_progress=True, xml_file=None, saved_di
             result_handle = open(Path(saved_dir) / f"{seq_id}.xml")
         else:
             # Run BLAST (this takes time - it's querying NCBI)
-            result_handle = NCBIWWW.qblast(
-                "blastn", "nt", sequence, hitlist_size=5, megablast=True
-            )
+            signal.signal(signal.SIGALRM, _no_answer)
+            signal.alarm(NCBI_WAIT_SECONDS)
+            try:
+                result_handle = NCBIWWW.qblast(
+                    "blastn", "nt", sequence, hitlist_size=5, megablast=True
+                )
+            finally:
+                signal.alarm(0)
             # Save the XML so the result can be read again without NCBI
             xml_text = result_handle.read()
             Path(xml_file).write_text(xml_text)
@@ -555,6 +569,9 @@ def main():
     # HTML report
     html_file = output_dir / "blast_report.html"
     generate_html_report(results, html_file)
+    if offline and any(r["status"] == "ERROR" for r in results):
+        print("Some saved results could not be read; see the report.")
+        sys.exit(1)
     print_success(f"HTML report: {html_file}")
 
     # JSON report

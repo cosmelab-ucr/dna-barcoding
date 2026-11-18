@@ -88,7 +88,7 @@ The **terminal** is the panel at the bottom of the Codespace. You type a command
 | `pwd` | Print the folder you are in ("print working directory") | `pwd` |
 | `ls` | List what is in this folder | `ls` |
 | `ls data` | List what is in another folder | `ls data/class_reads` |
-| `cd folder` | Move into a folder | `cd results` |
+| `cd folder` | Move into a folder | `cd data` |
 | `cd ..` | Move up one folder | `cd ..` |
 | `./script.sh` | Run a script in this folder (`./` means "here") | `./run-analysis.sh qc` |
 
@@ -199,7 +199,7 @@ If you run a step too early, it tells you which step to run first, for example: 
 
 **What it does:**
 - Sends each consensus sequence to NCBI BLAST, which searches GenBank
-- Lists the top 5 hits for each sample in BLAST's own order, with percent identity, alignment length and E-value
+- Lists the top 5 hits for each sample in BLAST's own order, with percent identity and E-value
 - If NCBI does not answer, it says so in one sentence and builds the report from the saved results in `data/blast_saved/`
 
 **Output:** `results/blast/`
