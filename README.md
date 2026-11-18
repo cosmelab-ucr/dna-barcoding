@@ -74,9 +74,6 @@ Instructor        Luciano Veiga Cosme, Department of Entomology
 └─────────────────────────────────────────────────────────────┘
 ```
 
-> [!WARNING]
-> **"404 This is not the web page you are looking for"** means GitHub does not see your access yet. Check that you are signed in with the account you gave the instructor, accept the invitation in your email or at github.com/notifications, or ask the instructor to check that you were added.
-
 > [!TIP]
 > **Stopping and coming back.** Closing the browser tab does not stop the Codespace; it stops by itself after 30 minutes without use. To stop it now, go to github.com/codespaces, click **...** next to it and choose **Stop codespace**. Click its name there to open it again, with all your files. GitHub deletes a Codespace that has not been used for 30 days, so download your results with step 6.
 
