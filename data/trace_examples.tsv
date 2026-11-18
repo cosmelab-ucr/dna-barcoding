@@ -1,0 +1,6 @@
+# Trace problems seen in the failed class reads (T016). Weak G after A and compression were not seen, so they have no row.
+read	problem	start	end	note
+SMP07F_B04_030	dye blob	1	40	A tall green and red spike at the start of the read dwarfs every peak after it. The bases called under it are not real.
+SMP08R_E04_024	stutter	470	500	Small extra peaks sit just before and after the tall peaks. Each one could be read as an extra base.
+SMP08R_E04_024	two peaks at one position	555	580	Here two colors rise at the same positions, so the base call there is a guess and its quality drops.
+SMP09F_F04_022	noisy peaks	190	230	The peaks are low, broad and rounded, and all four colors overlap, so no color clearly wins at any position.
