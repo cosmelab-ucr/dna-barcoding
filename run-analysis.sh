@@ -1,7 +1,7 @@
 #!/bin/bash
 # DNA Barcoding Analysis - Simple Workflow (Codespaces Version)
-# Run one step:        ./run-analysis.sh qc | frame | consensus | align | blast
-# Run all five steps:  ./run-analysis.sh
+# Run one step:        ./run-analysis.sh qc | frame | consensus | align | blast | zip
+# Run all six steps:   ./run-analysis.sh
 
 set -e
 
@@ -12,9 +12,9 @@ OUTPUT_DIR="results"
 STEP="${1:-all}"
 
 case "$STEP" in
-  all | qc | frame | consensus | align | blast) ;;
+  all | qc | frame | consensus | align | blast | zip) ;;
   *)
-    echo "✗ Unknown step: $STEP. Use qc, frame, consensus, align or blast (or nothing for all five)."
+    echo "✗ Unknown step: $STEP. Use qc, frame, consensus, align, blast or zip (or nothing for all six)."
     exit 1
     ;;
 esac
@@ -117,6 +117,10 @@ if run blast; then
   echo "✓ Step 5 complete! Open: $OUTPUT_DIR/blast/blast_report.html"
 fi
 
+if run zip; then
+  need $OUTPUT_DIR/qc/qc_report.html qc
+fi
+
 if [ "$STEP" = all ]; then
   # Show completion banner using Rich
   python3 modules/show_welcome.py --complete
@@ -137,3 +141,37 @@ echo "=== Analysis Completed: $STEP ==="
 # Clean ANSI color codes from log file for readability in text editors
 sed 's/\x1b\[[0-9;]*m//g' "$LOG_FILE" > "${LOG_FILE}.clean" && mv "${LOG_FILE}.clean" "$LOG_FILE"
 echo "Log saved to: $LOG_FILE"
+
+# Step 6: everything in results/ plus a README.txt, in one zip to download
+if run zip; then
+  ZIP_FILE="dna-barcoding-results.zip"
+  python3 - "$ZIP_FILE" "$OUTPUT_DIR" <<'PY'
+import sys
+import zipfile
+from pathlib import Path
+
+zip_file, results = sys.argv[1], Path(sys.argv[2])
+readme = """DNA Barcoding results, ENTM201L
+
+Unzip this folder, then double click a report to open it in your web browser.
+Every report opens without internet.
+
+results/qc/qc_report.html                 Step 1: the quality of each read, with its trace
+results/frame/frame_report.html           Step 2: the reading frame and stop codons
+results/consensus/consensus_report.html   Step 3: forward and reverse reads joined into one sequence
+results/alignment/alignment_report.html   Step 4: your sequences next to known species
+results/blast/blast_report.html           Step 5: BLAST hits, which species it is
+results/analysis.log                      everything the terminal printed
+
+A report is missing if its step was not run.
+"""
+with zipfile.ZipFile(zip_file, "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("README.txt", readme)
+    for f in sorted(results.rglob("*")):
+        if f.is_file():
+            z.write(f, f.as_posix())
+PY
+  echo ""
+  echo "✓ Step 6 complete! $ZIP_FILE is in the file list on the left."
+  echo "  Right-click it and choose Download, then unzip it on your computer."
+fi

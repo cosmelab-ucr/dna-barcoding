@@ -9,7 +9,7 @@
 ![Codespaces](https://img.shields.io/badge/Codespaces-ready-50fa7b?style=flat-square&labelColor=282a36)
 ![License](https://img.shields.io/badge/license-MIT-8be9fd?style=flat-square&labelColor=282a36)
 
-[Open the Codespace](#-open-the-codespace) · [Terminal Basics](#-terminal-basics) · [The Five Steps](#-the-five-steps) · [Your Container](#-the-container-you-work-in)
+[Open the Codespace](#-open-the-codespace) · [View Your Reports](#-view-your-reports) · [Terminal Basics](#-terminal-basics) · [The Steps](#-the-five-steps) · [Your Container](#-the-container-you-work-in)
 
 </div>
 
@@ -34,12 +34,15 @@ Instructor        Luciano Cosme, Department of Entomology
 | 3 | `./run-analysis.sh consensus` | Forward and reverse into one sequence | Lining up sequences |
 | 4 | `./run-analysis.sh align` | Your sequences next to known species | Lining up sequences |
 | 5 | `./run-analysis.sh blast` | Which species is it? | Lining up sequences |
+| 6 | `./run-analysis.sh zip` | Take all your results home in one file | |
 | | `git log --oneline` | Where every change is recorded | Analysis you can repeat |
 | | `container/Dockerfile` | The computer your analysis runs on | Analysis you can repeat |
 
 ---
 
 ## 🚀 Open the Codespace
+
+**Fastest:** open https://codespaces.new/cosmelab-ucr/dna-barcoding and click **Create codespace**.
 
 **Step by step:**
 
@@ -71,11 +74,31 @@ Instructor        Luciano Cosme, Department of Entomology
 └─────────────────────────────────────────────────────────────┘
 ```
 
-> **Nice terminal:** type `zsh` for a colorful terminal with the Dracula theme.
+> [!WARNING]
+> **"404 This is not the web page you are looking for"** means GitHub does not see your access yet. Check that you are signed in with the account you gave the instructor, accept the invitation in your email or at github.com/notifications, or ask the instructor to check that you were added.
 
-> **Refresh files:** after running a step, click the 🔄 refresh icon in the Explorer panel to see new results.
+> [!TIP]
+> **Stopping and coming back.** Closing the browser tab does not stop the Codespace; it stops by itself after 30 minutes without use. To stop it now, go to github.com/codespaces, click **...** next to it and choose **Stop codespace**. Click its name there to open it again, with all your files. GitHub deletes a Codespace that has not been used for 30 days, so download your results with step 6.
 
-> **Viewing HTML reports:** right-click any `.html` file and choose **"Open with Live Server"**, or choose **"Download"** and open it in your browser. All reports work offline.
+---
+
+## 🔎 View Your Reports
+
+Each step writes an HTML report. Clicking it in the file list shows its code, not the page. To see it as a web page:
+
+1. Open a second terminal: click the **+** at the top right of the terminal panel
+2. In the new terminal, type:
+
+```bash
+python3 -m http.server 8000 -d results
+```
+
+3. A message appears at the bottom right: click **Open in Browser**. If you miss it, open the **PORTS** tab next to the terminal and click the globe icon on port 8000
+4. A new browser tab lists the result folders. Click a folder, then its `.html` report
+5. After the next step, refresh that browser tab to see the new report
+
+> [!NOTE]
+> Leave that second terminal running and type the steps in the first one. **Ctrl+C** in the second terminal stops the report server.
 
 ---
 
@@ -105,16 +128,27 @@ The **terminal** is the panel at the bottom of the Codespace. You type a command
 
 **Reading errors:** `No such file or directory` means the name is misspelled or you are in a different folder; run `pwd` and `ls` to check. Names are case sensitive: `Results` is not `results`.
 
-> **There is no recycle bin.** A file deleted in the terminal is gone. Nothing in the five steps deletes your files.
+> [!CAUTION]
+> **There is no recycle bin.** A file deleted in the terminal is gone. Nothing in the steps deletes your files.
 
 ---
 
 ## 🧬 The Five Steps
 
-Run the steps in order. Each step reads what the step before it wrote, and prints its banner, a summary and the path of its report. To run all five in a row, type `./run-analysis.sh` with no step name.
+Run the steps in order. Each step reads what the step before it wrote, and prints its banner, a summary and the path of its report. To run all six in a row, type `./run-analysis.sh` with no step name.
 
-```
-.ab1 reads → 1 QC → 2 FRAME → 3 CONSENSUS → 4 ALIGN → 5 BLAST → species name
+```mermaid
+flowchart LR
+    A[".ab1 reads"] --> B["1 QC"] --> C["2 FRAME"] --> D["3 CONSENSUS"] --> E["4 ALIGN"] --> F["5 BLAST"] --> G["species name"]
+    F --> H["6 ZIP"]
+    classDef reads fill:#44475a,stroke:#f8f8f2,color:#f8f8f2
+    classDef step fill:#bd93f9,stroke:#282a36,color:#282a36
+    classDef name fill:#50fa7b,stroke:#282a36,color:#282a36
+    classDef zip fill:#8be9fd,stroke:#282a36,color:#282a36
+    class A reads
+    class B,C,D,E,F step
+    class G name
+    class H zip
 ```
 
 If you run a step too early, it tells you which step to run first, for example: `Run ./run-analysis.sh qc first.`
@@ -210,6 +244,21 @@ If you run a step too early, it tells you which step to run first, for example: 
 
 </details>
 
+<details>
+<summary><strong>Step 6: Download Your Results</strong> <code>./run-analysis.sh zip</code></summary>
+
+<br>
+
+**What it does:**
+- Packs the whole `results/` folder and a short `README.txt` into one file, `dna-barcoding-results.zip`
+- `README.txt` lists every report and what it shows
+
+**To download:** in the file list on the left, right-click `dna-barcoding-results.zip` and choose **Download**. Unzip it on your computer and double click any report: it opens in your browser, without internet.
+
+**Why it matters:** your results stay with you after the Codespace is gone.
+
+</details>
+
 ### 📋 Command Reference
 
 | Command | Reads | Writes |
@@ -219,6 +268,7 @@ If you run a step too early, it tells you which step to run first, for example: 
 | `./run-analysis.sh consensus` | `results/qc/passed_sequences.fasta` | `results/consensus/` |
 | `./run-analysis.sh align` | `results/consensus/consensus_sequences.fasta` | `results/alignment/` |
 | `./run-analysis.sh blast` | `results/consensus/consensus_sequences.fasta` | `results/blast/` |
+| `./run-analysis.sh zip` | `results/` | `dna-barcoding-results.zip` |
 | `./run-analysis.sh` | all of the above | all of the above |
 
 ---
@@ -282,7 +332,8 @@ dna-barcoding/
 ├── container/Dockerfile         # how the image was made
 ├── .devcontainer/               # which image the Codespace uses
 ├── tests/                       # checks that each step works
-└── results/                     # created when you run a step
+├── results/                     # created when you run a step
+└── dna-barcoding-results.zip    # created by step 6, to download
 ```
 
 ---
@@ -365,6 +416,9 @@ After the five steps, you will be able to:
 
 **I am in the wrong folder**
 - `cd /workspace` takes you back to the repository folder.
+
+**The report shows code, not a page**
+- Open it through the report server: see [View Your Reports](#-view-your-reports).
 
 </details>
 

@@ -1,10 +1,8 @@
 {
   "name": "DNA Barcoding Analysis",
   "image": "ghcr.io/cosmelab/dna-barcoding-analysis:latest",
-
   "workspaceFolder": "/workspace",
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
-
   "customizations": {
     "vscode": {
       "extensions": [
@@ -12,36 +10,86 @@
         "ms-python.vscode-pylance",
         "yzhang.markdown-all-in-one",
         "DavidAnson.vscode-markdownlint",
-        "ms-vscode.live-server"
+        "ms-vscode.live-server",
+        "bierner.markdown-preview-github-styles",
+        "dracula-theme.theme-dracula",
+        "eamodio.gitlens",
+        "esbenp.prettier-vscode",
+        "github.vscode-github-actions",
+        "gruntfuggly.activitusbar",
+        "jock.svg",
+        "johnpapa.vscode-peacock",
+        "kisstkondoros.vscode-gutter-preview",
+        "mathematic.vscode-pdf",
+        "mechatroner.rainbow-csv",
+        "ms-python.debugpy",
+        "ms-python.vscode-python-envs",
+        "ms-toolsai.jupyter",
+        "ms-toolsai.jupyter-keymap",
+        "ms-toolsai.jupyter-renderers",
+        "ms-toolsai.vscode-jupyter-cell-tags",
+        "ms-toolsai.vscode-jupyter-slideshow",
+        "oderwat.indent-rainbow",
+        "pkief.material-icon-theme",
+        "redhat.vscode-yaml",
+        "reditorsupport.r",
+        "reditorsupport.r-syntax",
+        "tomoki1207.pdf",
+        "kejun.markdown-alert"
       ],
       "settings": {
         "python.defaultInterpreterPath": "/opt/conda/bin/python",
         "python.linting.enabled": true,
         "python.linting.pylintEnabled": false,
         "python.formatting.provider": "black",
-        "terminal.integrated.shell.linux": "/bin/bash",
         "files.watcherExclude": {
-          "**/results/**": true
-        }
+          "**/.git/**": true,
+          "**/node_modules/**": true
+        },
+        "workbench.colorTheme": "Dracula Theme",
+        "workbench.iconTheme": "material-icon-theme",
+        "editor.fontSize": 14,
+        "editor.fontFamily": "'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace",
+        "editor.fontLigatures": true,
+        "editor.tabSize": 4,
+        "editor.wordWrap": "on",
+        "editor.minimap.enabled": false,
+        "editor.bracketPairColorization.enabled": true,
+        "editor.formatOnSave": true,
+        "terminal.integrated.fontSize": 14,
+        "files.autoSave": "afterDelay",
+        "files.trimTrailingWhitespace": true,
+        "git.autofetch": true,
+        "telemetry.telemetryLevel": "off",
+        "explorer.excludeGitIgnore": false,
+        "workbench.secondarySideBar.defaultVisibility": "hidden",
+        "remote.autoForwardPortsSource": "hybrid",
+        "terminal.integrated.profiles.linux": {
+          "zsh": {
+            "path": "zsh"
+          }
+        },
+        "terminal.integrated.defaultProfile.linux": "zsh"
       }
+    },
+    "codespaces": {
+      "openFiles": [
+        "README.md"
+      ]
     }
   },
-
-  "forwardPorts": [8000],
-
+  "forwardPorts": [
+    8000
+  ],
   "portsAttributes": {
     "8000": {
       "label": "HTML Report Server",
       "onAutoForward": "notify"
     }
   },
-
   "postCreateCommand": "echo '🧬 DNA Barcoding container ready! Run ./run-analysis.sh qc to start.'",
-
-  "postStartCommand": "echo '\n=== GitHub Codespaces Quick Start ===\nRun: ./run-analysis.sh qc to start\nView HTML reports: Right-click .html file → Open with Live Server\n'",
-
+  "postStartCommand": "echo '\n=== GitHub Codespaces Quick Start ===\nRun: ./run-analysis.sh qc to start\nView reports: open a second terminal and run python3 -m http.server 8000 -d results\nDownload everything: ./run-analysis.sh zip\n'",
   "remoteUser": "root",
-
   "features": {
     "ghcr.io/devcontainers/features/git:1": {}
   }

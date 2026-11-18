@@ -8,12 +8,19 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
 # step -> the step the message must tell the student to run first
-NEEDS = {"frame": "qc", "consensus": "qc", "align": "consensus", "blast": "consensus"}
+NEEDS = {
+    "frame": "qc",
+    "consensus": "qc",
+    "align": "consensus",
+    "blast": "consensus",
+    "zip": "qc",
+}
 
 
 class TestCommands(unittest.TestCase):
@@ -43,6 +50,22 @@ class TestCommands(unittest.TestCase):
                 r = self.run_step(step)
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn(f"./run-analysis.sh {first}", r.stdout + r.stderr)
+
+    def test_zip(self):
+        """Step 6 packs results/ and a README.txt into dna-barcoding-results.zip."""
+        report = self.repo / "results/qc/qc_report.html"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("<html></html>")
+        try:
+            r = self.run_step("zip")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            with zipfile.ZipFile(self.repo / "dna-barcoding-results.zip") as z:
+                names = z.namelist()
+            self.assertIn("README.txt", names)
+            self.assertIn("results/qc/qc_report.html", names)
+        finally:
+            shutil.rmtree(self.repo / "results")
+            (self.repo / "dna-barcoding-results.zip").unlink(missing_ok=True)
 
     def test_unknown_step(self):
         r = self.run_step("tree")
