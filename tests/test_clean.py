@@ -23,7 +23,11 @@ NAMES = [n for n in os.getenv("SAMPLE_NAMES_2025", "").split(",") if n]
 def repo_files(skip=(".git", "results", "tests")):
     for p in ROOT.rglob("*"):
         parts = p.relative_to(ROOT).parts
-        if p.is_file() and parts[0] not in skip and "__pycache__" not in parts:
+        if (
+            p.is_file()
+            and parts[0] not in skip + (".ruff_cache",)
+            and "__pycache__" not in parts
+        ):
             yield p
 
 
