@@ -121,21 +121,6 @@ if run zip; then
   need $OUTPUT_DIR/qc/qc_report.html qc
 fi
 
-if [ "$STEP" = all ]; then
-  # Show completion banner using Rich
-  python3 modules/show_welcome.py --complete
-
-  echo ""
-  echo "Your results are in: $OUTPUT_DIR/"
-  echo ""
-  echo "  qc/          - Quality control report"
-  echo "  frame/       - Reading frame check"
-  echo "  consensus/   - Consensus sequences"
-  echo "  alignment/   - Sequence alignment"
-  echo "  blast/       - Species identification"
-  echo ""
-fi
-
 echo "=== Analysis Completed: $STEP ==="
 
 # Clean ANSI color codes from log file for readability in text editors
@@ -174,4 +159,21 @@ PY
   echo ""
   echo "✓ Step 6 complete! $ZIP_FILE is in the file list on the left."
   echo "  Right-click it and choose Download, then unzip it on your computer."
+fi
+
+# After step 6, so the banner is the last thing printed
+if [ "$STEP" = all ]; then
+  # Show completion banner using Rich
+  python3 modules/show_welcome.py --complete
+
+  echo ""
+  echo "Your results are in: $OUTPUT_DIR/"
+  echo ""
+  echo "  qc/          - Quality control report"
+  echo "  frame/       - Reading frame check"
+  echo "  consensus/   - Consensus sequences"
+  echo "  alignment/   - Sequence alignment"
+  echo "  blast/       - Species identification"
+  echo "  dna-barcoding-results.zip - all of it, to download"
+  echo ""
 fi

@@ -270,7 +270,7 @@ def generate_html_report(output_dir, pairs, unpaired, consensus_seqs, stats):
     <!-- Report Header -->
     <header class="report-header">
         <h1>🧬 Consensus Sequences Report</h1>
-        <div class="progress-badge">Step 3 of 5</div>
+        <div class="progress-badge">Step 3 of 6</div>
         <div class="report-date">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</div>
     </header>
 

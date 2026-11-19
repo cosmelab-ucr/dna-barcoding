@@ -188,7 +188,7 @@ def generate_html_report(results, output_file):
     <!-- Report Header -->
     <header class="report-header">
         <h1>🔬 Species Identification Report</h1>
-        <div class="progress-badge">Step 5 of 5</div>
+        <div class="progress-badge">Step 5 of 6</div>
         <div class="report-date">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</div>
     </header>
 
@@ -587,6 +587,11 @@ def main():
                     print(
                         f"  {result['sequence_id']}: {species}{common_str} ({identity}%)"
                     )
+
+    # A failed request must stop the run, so the step is not reported complete
+    if errors > 0:
+        print_error("NCBI BLAST did not answer. Run ./run-analysis.sh blast again.")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

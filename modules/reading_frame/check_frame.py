@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Reading frame check for passing Sanger reads (step 2 of 5).
+Reading frame check for passing Sanger reads (step 2 of 6).
 
 Usage: python3 modules/reading_frame/check_frame.py INPUT_FASTA OUTPUT_DIR
 
@@ -165,7 +165,7 @@ def generate_html_report(results, details, output_file):
 <body>
     <header class="report-header">
         <h1>Reading Frame Report</h1>
-        <div class="progress-badge">Step 2 of 5</div>
+        <div class="progress-badge">Step 2 of 6</div>
         <div class="report-date">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</div>
     </header>
 

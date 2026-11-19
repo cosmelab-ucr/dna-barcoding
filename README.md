@@ -9,7 +9,7 @@
 ![Codespaces](https://img.shields.io/badge/Codespaces-ready-50fa7b?style=flat-square&labelColor=282a36)
 ![License](https://img.shields.io/badge/license-MIT-8be9fd?style=flat-square&labelColor=282a36)
 
-[Open the Codespace](#-open-the-codespace) · [View Your Reports](#-view-your-reports) · [Terminal Basics](#-terminal-basics) · [The Steps](#-the-five-steps) · [Your Container](#-the-container-you-work-in)
+[Open the Codespace](#-open-the-codespace) · [View Your Reports](#-view-your-reports) · [Terminal Basics](#-terminal-basics) · [The Steps](#-the-six-steps) · [Your Container](#-the-container-you-work-in)
 
 </div>
 
@@ -75,7 +75,7 @@ Instructor        Luciano Veiga Cosme, Department of Entomology
 ```
 
 > [!TIP]
-> **Stopping and coming back.** Closing the browser tab does not stop the Codespace; it stops by itself after 30 minutes without use. To stop it now, go to github.com/codespaces, click **...** next to it and choose **Stop codespace**. Click its name there to open it again, with all your files. GitHub deletes a Codespace that has not been used for 30 days, so download your results with step 6.
+> **Stopping and coming back.** Closing the browser tab does not stop the Codespace; by default it stops by itself after 30 minutes without use. To stop it now, go to github.com/codespaces, click **...** next to it and choose **Stop codespace**. Click its name there to open it again, with all your files. By default GitHub deletes a Codespace that has been stopped and unused for 30 days, so download your results with step 6. Source: [GitHub Docs, the codespace lifecycle](https://docs.github.com/en/codespaces/about-codespaces/understanding-the-codespace-lifecycle).
 
 ---
 
@@ -130,7 +130,7 @@ The **terminal** is the panel at the bottom of the Codespace. You type a command
 
 ---
 
-## 🧬 The Five Steps
+## 🧬 The Six Steps
 
 Run the steps in order. Each step reads what the step before it wrote, and prints its banner, a summary and the path of its report. To run all six in a row, type `./run-analysis.sh` with no step name.
 
@@ -359,7 +359,7 @@ dna-barcoding/
 
 ## 🎓 Learning Outcomes
 
-After the five steps, you will be able to:
+After the six steps, you will be able to:
 
 - **Read a Sanger trace** and say why a read passed or failed
 - **Find the reading frame** of a COI read and explain a stop codon
@@ -382,7 +382,7 @@ After the five steps, you will be able to:
 - The step needs the output of an earlier step. Run the step it names, then try again.
 
 **`Unknown step`**
-- Check the spelling: the steps are `qc`, `frame`, `consensus`, `align` and `blast`.
+- Check the spelling: the steps are `qc`, `frame`, `consensus`, `align`, `blast` and `zip`.
 
 **No sequences pass QC**
 - Open `results/qc/qc_report.html` and read the fail reason of each read.

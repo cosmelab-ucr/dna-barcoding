@@ -42,7 +42,7 @@ def show_welcome():
     print_info("Running the analysis on the class data...\n")
 
 
-def show_step(step_num: int, total_steps: int = 5):
+def show_step(step_num: int, total_steps: int = 6):
     """Show a specific step banner."""
     title = STEP_TITLES.get(step_num, f"Step {step_num}")
     print_step_header(step_num, total_steps, title)

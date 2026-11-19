@@ -67,6 +67,26 @@ class TestCommands(unittest.TestCase):
             shutil.rmtree(self.repo / "results")
             (self.repo / "dna-barcoding-results.zip").unlink(missing_ok=True)
 
+    def test_six_steps(self):
+        """README, step banners, report badges and run-analysis.sh all count six steps."""
+        import re
+
+        readme = (ROOT / "README.md").read_text()
+        self.assertIn("## 🧬 The Six Steps", readme)
+        self.assertNotIn("five steps", readme.lower())
+        self.assertIn(
+            "total_steps: int = 6", (ROOT / "modules/show_welcome.py").read_text()
+        )
+        badges = []
+        for f in (ROOT / "modules").rglob("*.py"):
+            badges += re.findall(r"Step \d of (\d)", f.read_text())
+        self.assertEqual(len(badges), 5)
+        self.assertEqual(set(badges), {"6"})
+        self.assertIn(
+            "qc | frame | consensus | align | blast | zip",
+            (ROOT / "run-analysis.sh").read_text(),
+        )
+
     def test_unknown_step(self):
         r = self.run_step("tree")
         self.assertEqual(r.returncode, 1)

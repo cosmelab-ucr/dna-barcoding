@@ -352,7 +352,7 @@ def generate_html_report(stats, alignment_file, output_file):
     <!-- Report Header -->
     <header class="report-header">
         <h1>🧬 Sequence Alignment Report</h1>
-        <div class="progress-badge">Step 4 of 5</div>
+        <div class="progress-badge">Step 4 of 6</div>
         <div class="report-date">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</div>
     </header>
 
