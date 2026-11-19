@@ -4,6 +4,8 @@ This repository uses a dual license structure:
 
 - **Code** (scripts, configuration files, Dockerfiles): MIT License
 - **Educational Materials** (documentation, tutorials, course content): CC BY 4.0
+- **Class reads** (`data/class_reads/`, Sanger reads from the ENTM201L class): CC BY 4.0
+- **Reference sequences** (`data/reference_sequences/`): from GenBank; see the citations in `data/reference_sequences/README.md`
 
 ---
 

@@ -433,6 +433,7 @@ After the six steps, you will be able to:
 
 - **Code:** MIT License
 - **Educational Materials:** Creative Commons Attribution 4.0 (CC BY 4.0)
+- **Class reads** (`data/class_reads/`, Sanger reads from the ENTM201L class): CC BY 4.0
 - **Reference Data:** See individual citations
 
 ---
