@@ -117,20 +117,13 @@ if run blast; then
   echo "✓ Step 5 complete! Open: $OUTPUT_DIR/blast/blast_report.html"
 fi
 
-if run zip; then
-  need $OUTPUT_DIR/qc/qc_report.html qc
-fi
-
-echo "=== Analysis Completed: $STEP ==="
-
-# Clean ANSI color codes from log file for readability in text editors
-sed 's/\x1b\[[0-9;]*m//g' "$LOG_FILE" > "${LOG_FILE}.clean" && mv "${LOG_FILE}.clean" "$LOG_FILE"
-echo "Log saved to: $LOG_FILE"
-
 # Step 6: everything in results/ plus a README.txt, in one zip to download
 if run zip; then
+  need $OUTPUT_DIR/qc/qc_report.html qc
+
   ZIP_FILE="dna-barcoding-results.zip"
   python3 - "$ZIP_FILE" "$OUTPUT_DIR" <<'PY'
+import re
 import sys
 import zipfile
 from pathlib import Path
@@ -153,7 +146,10 @@ A report is missing if its step was not run.
 with zipfile.ZipFile(zip_file, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("README.txt", readme)
     for f in sorted(results.rglob("*")):
-        if f.is_file():
+        if f.name == "analysis.log":
+            # the log on disk is cleaned at the end of the run; clean this copy now
+            z.writestr(f.as_posix(), re.sub(r"\x1b\[[0-9;]*m", "", f.read_text(errors="replace")))
+        elif f.is_file():
             z.write(f, f.as_posix())
 PY
   echo ""
@@ -161,7 +157,7 @@ PY
   echo "  Right-click it and choose Download, then unzip it on your computer."
 fi
 
-# After step 6, so the banner is the last thing printed
+# After step 6, so the banner is the last step output
 if [ "$STEP" = all ]; then
   # Show completion banner using Rich
   python3 modules/show_welcome.py --complete
@@ -177,3 +173,9 @@ if [ "$STEP" = all ]; then
   echo "  dna-barcoding-results.zip - all of it, to download"
   echo ""
 fi
+
+echo "=== Analysis Completed: $STEP ==="
+
+# Clean ANSI color codes from log file for readability in text editors
+sed 's/\x1b\[[0-9;]*m//g' "$LOG_FILE" > "${LOG_FILE}.clean" && mv "${LOG_FILE}.clean" "$LOG_FILE"
+echo "Log saved to: $LOG_FILE"
