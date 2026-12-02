@@ -1,0 +1,8 @@
+# COI primers, 5' to 3'. IUPAC codes: W = A or T, R = A or G.
+# hoque: AU-COI-F and AU-COI-R, Hoque et al. 2022, Parasites & Vectors 15:437, Table 1. doi:10.1186/s13071-022-05494-2
+# folmer: LCO1490 and HCO2198, Folmer et al. 1994, Molecular Marine Biology and Biotechnology 3:294-299.
+primer_set	direction	name	sequence
+hoque	F	AU-COI-F	TATTTTCWACAAATCATAARGATATTGGWAC
+hoque	R	AU-COI-R	TAWACTTCWGGRTGWCCRAARAATCA
+folmer	F	LCO1490	GGTCAACAAATCATAAAGATATTGG
+folmer	R	HCO2198	TAAACTTCAGGGTGACCAAAAAATCA

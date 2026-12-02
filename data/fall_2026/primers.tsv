@@ -1,0 +1,41 @@
+# Primer set used for each fall 2026 sample (22 hoque, 15 folmer, 37 samples).
+# Each sample was sequenced with the PCR primers of its own set; sequences in data/primer_sequences.tsv.
+# Sample codes are as in the .ab1 file names. AU is the AM set: the sequencing core misread the label.
+sample	primer_set
+AU2	hoque
+AU3	hoque
+AU5	hoque
+CD1	hoque
+CD2	hoque
+CD3	hoque
+CD4	folmer
+CD5	folmer
+CE1	hoque
+CE2	hoque
+CE3	folmer
+CE4	folmer
+CE5	folmer
+CZ1	hoque
+CZ2	hoque
+CZ3	folmer
+CZ4	folmer
+CZ5	folmer
+JD1	hoque
+JD2	folmer
+JD3	folmer
+JD4	hoque
+JD5	hoque
+LC1	hoque
+LC2	hoque
+LC3	hoque
+LC4	hoque
+LC5	hoque
+MH1	hoque
+MH2	hoque
+MH3	folmer
+MH4	folmer
+MH5	folmer
+SL1	hoque
+SL2	hoque
+SL3	folmer
+SL4	folmer
