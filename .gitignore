@@ -29,3 +29,6 @@ Thumbs.db
 
 # Step 6 download
 dna-barcoding-results.zip
+
+# Git worktrees for development branches
+.claude/worktrees/
