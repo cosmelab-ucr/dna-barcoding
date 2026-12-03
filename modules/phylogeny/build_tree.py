@@ -387,7 +387,7 @@ def visualize_tree_toytree(tree_file, output_dir):
                 'use_edge_lengths': True,
                 'description': 'Traditional rectangular tree'
             },
-            # Same tree with equal branches: long branches of non-mosquito samples
+            # Same tree with branch lengths ignored: long branches of non-mosquito samples
             # no longer squash the mosquitoes together; support values still shown
             'rectangular_cladogram': {
                 'layout': 'r',
@@ -395,7 +395,7 @@ def visualize_tree_toytree(tree_file, output_dir):
                 'width': 1000,
                 'height': 900,
                 'use_edge_lengths': False,
-                'description': 'Rectangular cladogram (equal branches, tips aligned)'
+                'description': 'Rectangular cladogram (branch lengths ignored, tips aligned)'
             },
             'circular': {
                 'layout': 'c',
@@ -624,7 +624,7 @@ def generate_html_report(tree_file, image_file, log_file, output_file, toytree_f
         }
         layout_titles = {
             'rectangular': 'Rectangular Layout (toytree)',
-            'rectangular_cladogram': 'Rectangular Cladogram: equal branches, easier to read (toytree)',
+            'rectangular_cladogram': 'Rectangular Cladogram: branch lengths ignored, easier to read (toytree)',
             'circular': 'Circular Layout (toytree)',
             'unrooted': 'Unrooted Radial Layout (toytree)'
         }
