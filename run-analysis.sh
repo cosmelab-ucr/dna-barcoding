@@ -29,8 +29,23 @@ case "$STEP" in
     ;;
 esac
 
-# true when this run includes the step
-run() { [ "$STEP" = all ] || [ "$STEP" = "$1" ]; }
+# Clock lines in Dracula purple (#bd93f9); the log copy loses the color codes at the end.
+# Times are shown in California time, where the class is.
+PURPLE=$'\033[1;38;2;189;147;249m'
+RESET=$'\033[0m'
+now() { TZ=America/Los_Angeles date '+%H:%M:%S %Z'; }
+took() { local s=$(( $(date +%s) - $1 )); printf '%dm %02ds' $((s / 60)) $((s % 60)); }
+RUN_START=$(date +%s)
+STEP_START=$RUN_START
+
+# true when this run includes the step; starts that step's clock
+run() {
+  if [ "$STEP" = all ] || [ "$STEP" = "$1" ]; then
+    STEP_START=$(date +%s)
+    return 0
+  fi
+  return 1
+}
 
 # Stop with one sentence when the input of a step is missing
 need() {
@@ -46,7 +61,7 @@ mkdir -p $OUTPUT_DIR/{qc,frame,consensus,alignment,blast,tree}
 # Start logging
 LOG_FILE="$OUTPUT_DIR/analysis.log"
 exec > >(tee -a "$LOG_FILE") 2>&1
-echo "=== Analysis Started: $STEP ==="
+echo "${PURPLE}=== Analysis Started: $STEP at $(now) ===${RESET}"
 echo "☁️  Environment: GitHub Codespaces"
 echo "🧬 Reads: $READS_DIR"
 echo "📝 Log file: $LOG_FILE"
@@ -77,7 +92,7 @@ if run qc; then
     --primers data/primer_sequences.tsv \
     "${TRACE_ARGS[@]}"
 
-  echo "✓ Step 1 complete! Open: $OUTPUT_DIR/qc/qc_report.html"
+  echo "${PURPLE}✓ Step 1 complete in $(took "$STEP_START")!${RESET} Open: $OUTPUT_DIR/qc/qc_report.html"
 fi
 
 if run frame; then
@@ -90,7 +105,7 @@ if run frame; then
     $OUTPUT_DIR/qc/passed_sequences.fasta \
     $OUTPUT_DIR/frame/
 
-  echo "✓ Step 2 complete! Open: $OUTPUT_DIR/frame/frame_report.html"
+  echo "${PURPLE}✓ Step 2 complete in $(took "$STEP_START")!${RESET} Open: $OUTPUT_DIR/frame/frame_report.html"
 fi
 
 if run consensus; then
@@ -106,7 +121,7 @@ if run consensus; then
     2>&1 | grep -v "BiopythonDeprecationWarning\|Bio.pairwise2\|warnings.warn"
   [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
 
-  echo "✓ Step 3 complete! Open: $OUTPUT_DIR/consensus/consensus_report.html"
+  echo "${PURPLE}✓ Step 3 complete in $(took "$STEP_START")!${RESET} Open: $OUTPUT_DIR/consensus/consensus_report.html"
 fi
 
 if run align; then
@@ -121,7 +136,7 @@ if run align; then
     $OUTPUT_DIR/alignment/ \
     --references data/reference_sequences/socal_mosquitoes.fasta
 
-  echo "✓ Step 4 complete! Open: $OUTPUT_DIR/alignment/alignment_report.html"
+  echo "${PURPLE}✓ Step 4 complete in $(took "$STEP_START")!${RESET} Open: $OUTPUT_DIR/alignment/alignment_report.html"
 fi
 
 if run blast; then
@@ -134,7 +149,7 @@ if run blast; then
     $OUTPUT_DIR/consensus/consensus_sequences.fasta \
     $OUTPUT_DIR/blast/
 
-  echo "✓ Step 5 complete! Open: $OUTPUT_DIR/blast/blast_report.html"
+  echo "${PURPLE}✓ Step 5 complete in $(took "$STEP_START")!${RESET} Open: $OUTPUT_DIR/blast/blast_report.html"
 fi
 
 if run tree; then
@@ -148,7 +163,7 @@ if run tree; then
     $OUTPUT_DIR/alignment/aligned_sequences.fasta \
     $OUTPUT_DIR/tree/
 
-  echo "✓ Step 6 complete! Open: $OUTPUT_DIR/tree/tree_report.html"
+  echo "${PURPLE}✓ Step 6 complete in $(took "$STEP_START")!${RESET} Open: $OUTPUT_DIR/tree/tree_report.html"
 fi
 
 # Step 7: everything in the results folder plus a README.txt, in one zip to download
@@ -211,7 +226,7 @@ if [ "$STEP" = all ]; then
   echo ""
 fi
 
-echo "=== Analysis Completed: $STEP ==="
+echo "${PURPLE}=== Analysis Completed: $STEP at $(now), took $(took "$RUN_START") ===${RESET}"
 
 # Clean ANSI color codes from log file for readability in text editors
 sed 's/\x1b\[[0-9;]*m//g' "$LOG_FILE" > "${LOG_FILE}.clean" && mv "${LOG_FILE}.clean" "$LOG_FILE"
