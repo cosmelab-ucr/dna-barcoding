@@ -6,6 +6,11 @@ Provides beautiful terminal output with Rich library.
 Falls back to plain text if Rich is not available.
 """
 
+import os
+
+# The command the student typed (./run-analysis.sh or ./lab10-analysis.sh), for messages
+SCRIPT_NAME = os.environ.get("SCRIPT_NAME", "./run-analysis.sh")
+
 try:
     from rich.console import Console
     from rich.panel import Panel

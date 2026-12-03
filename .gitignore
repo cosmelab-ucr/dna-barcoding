@@ -32,3 +32,10 @@ dna-barcoding-results.zip
 
 # Git worktrees for development branches
 .claude/worktrees/
+
+# Course image pulled on the HPC by hpc/pull-image.sh
+.apptainer/
+
+# Lab 10 results and download (./lab10-analysis.sh)
+results_fall_2026/
+dna-barcoding-results-fall2026.zip

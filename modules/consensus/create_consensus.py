@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """
-Create Consensus Sequences from Forward and Reverse Reads
+Create one sequence per sample from its forward and reverse reads.
 
-This module pairs forward (_F) and reverse (_R) reads from the same sample
-and generates consensus sequences. The consensus is more accurate than
-individual reads because it combines information from both directions.
+The reverse read is reverse complemented and aligned to the forward read. If the two reads
+overlap enough and agree, they are joined into one sequence (a consensus); where they disagree,
+the IUPAC code for both bases is written. If they do not agree, or a sample has only one read
+that passed QC, the sample keeps one read, labeled "single read".
 
-Input: passed_sequences.fasta from quality control
+Input: passed_sequences.fasta from quality control (its headers carry each read's primer fields)
 Output: consensus_sequences.fasta and consensus_report.html
 """
 
 import sys
 import argparse
+import html as html_lib
+import re
 import warnings
 from pathlib import Path
 from datetime import datetime
@@ -24,231 +27,291 @@ from Bio import SeqIO  # noqa: E402
 from Bio.Seq import Seq  # noqa: E402
 from Bio.SeqRecord import SeqRecord  # noqa: E402
 from Bio import pairwise2  # noqa: E402
-from collections import defaultdict  # noqa: E402
 
-# Add parent directory to path to import Rich utilities
+# Add parent directory to path to import Rich utilities and the primer helpers
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from rich_utils import print_header, print_step, print_success, print_info, print_error  # noqa: E402
+from rich_utils import SCRIPT_NAME, print_header, print_step, print_success, print_info, print_error  # noqa: E402
+from primers.primers import IUPAC, parse_read_name  # noqa: E402
+
+# ============================================================================
+# SETTINGS (program choices, shown in the report)
+# ============================================================================
+# Two reads are joined only if they overlap by at least MIN_OVERLAP bases. 100 is the shortest
+# read QC keeps (qc_chromatograms.py, trim_low_quality_ends).
+MIN_OVERLAP = 100
+# ...and if at least MIN_IDENTITY percent of the overlap agrees. Two good Sanger reads of one PCR
+# product differ only by sequencing errors, far less than 5%; different mosquito species differ
+# by more than that in COI.
+MIN_IDENTITY = 95
+
+# Alignment scores: match, mismatch, gap open, gap extend (the existing course values).
+# End gaps are free, so the read ends that stick out past the other read are not penalized.
+ALIGN_SCORES = (2, -1, -2, -1)
+
+# The bases each letter stands for: A, C, G, T plus the IUPAC codes of the primer module
+BASES = {b: set(b) for b in "ACGT"}
+BASES.update({code: set(bases) for code, bases in IUPAC.items()})
+CODE_FOR = {frozenset(bases): code for code, bases in BASES.items()}
 
 
-def extract_sample_name(seq_id):
+# ============================================================================
+# READ HEADERS
+# ============================================================================
+def parse_qc_header(description):
+    """Primer fields of a passed read from its QC FASTA header (contracts/data-files.md).
+
+    Older headers carry only the read name: their reads were trimmed without a sample sheet.
     """
-    Extract sample name from sequence ID by identifying F or R position
+    fields = dict(re.findall(r"(\w+)=(\S+)", description))
 
-    Handles multiple naming patterns:
-        SAMPLE_F -> SAMPLE
-        SMP01F_E02_008 -> SMP01
-        SMP01R_F02_006 -> SMP01
+    def number(key):
+        value = fields.get(key)
+        return int(value) if value not in (None, "none") else None
+
+    primer_set = fields.get("primer_set")
+    return {
+        "q20": number("q20"),
+        "primer_set": None if primer_set in (None, "none") else primer_set,
+        "primer_status": fields.get("primer", "no_sample_sheet").replace("_", " "),
+        "trim_start": number("trim_start"),
+        "cut_end": number("cut_end"),
+    }
+
+
+# ============================================================================
+# JOINING TWO READS
+# ============================================================================
+def overlap_identity(aln_f, aln_r):
+    """(overlap, identity % rounded to one decimal) of two aligned reads, for display."""
+    overlap, matches = overlap_matches(aln_f, aln_r)
+    return overlap, (round(100 * matches / overlap, 1) if overlap else 0.0)
+
+
+def joins(overlap, matches):
+    """The merge rule, on exact counts: the identity shown is rounded, the rule is not."""
+    return overlap >= MIN_OVERLAP and 100 * matches >= MIN_IDENTITY * overlap
+
+
+def overlap_matches(aln_f, aln_r):
+    """(overlap, matching columns) of two aligned reads.
+
+    The overlap runs from the first to the last column where both reads have a base, so read
+    ends that stick out are not counted. Inside it every column counts; a gap is a difference,
+    and two letters match when the bases they stand for share a base (N matches any base).
     """
-    # Check if F or R appears in the ID
-    import re
-
-    # Pattern 1: Ends with _F or _R
-    if seq_id.endswith("_F") or seq_id.endswith("_R"):
-        return seq_id[:-2]
-
-    # Pattern 2: Has F or R followed by underscore (e.g., SMP01F_E02_008)
-    match = re.match(r"(.+?)[FR]_", seq_id)
-    if match:
-        return match.group(1)
-
-    # Pattern 3: Has F or R at the end (e.g., SMP01F)
-    match = re.match(r"(.+?)[FR]$", seq_id)
-    if match:
-        return match.group(1)
-
-    # No F/R found - treat as unpaired
-    return None
+    both = [i for i, (a, b) in enumerate(zip(aln_f, aln_r)) if a != "-" and b != "-"]
+    if not both:
+        return 0, 0
+    first, last = both[0], both[-1]
+    matches = sum(
+        1
+        for a, b in zip(aln_f[first:last + 1], aln_r[first:last + 1])
+        if a != "-" and b != "-" and BASES.get(a, set()) & BASES.get(b, set())
+    )
+    return last - first + 1, matches
 
 
-def pair_sequences(sequences):
+def iupac_merge(a, b):
+    """One letter for two base calls: the IUPAC code of both bases when they differ."""
+    if a == b:
+        return a
+    return CODE_FOR[frozenset(BASES[a] | BASES[b])]
+
+
+def merge_letter(a, b):
+    """(letter, new ambiguity code?) for one column of the overlap."""
+    if a == "-":
+        return b, False
+    if b == "-":
+        return a, False
+    shared = BASES.get(a, set()) & BASES.get(b, set())
+    if shared:
+        return CODE_FOR[frozenset(shared)], False   # e.g. N and A give A
+    return iupac_merge(a, b), True                   # e.g. A and G give R
+
+
+def single_read(sample, seq, direction, info, **extra):
+    """A sample that keeps one read: the reverse read is reverse complemented."""
+    seq = seq.upper()
+    if direction == "R":
+        seq = str(Seq(seq).reverse_complement())
+    source = {"F": "single read (forward)", "R": "single read (reverse)"}.get(direction, "single read")
+    primer_end = {"F": "end", "R": "start"}.get(direction) if info.get("cut_end") is not None else None
+    result = {
+        "sample": sample,
+        "sequence": seq,
+        "source": source,
+        "overlap": None,
+        "identity": None,
+        "rejected_pair": False,
+        "ambiguity_codes": 0,
+        "ends_from_primer": primer_end or "none",
+        "reads": {direction or "?": info},
+        "alignment": None,
+    }
+    result.update(extra)
+    return result
+
+
+def merge_pair(sample, f_seq, r_seq_raw, f_info, r_info):
+    """Join a forward read and a reverse read (as sequenced) into one sequence, or keep one read.
+
+    Where a read's end was cut at a primer, the sequence ends there (spec FR-006): bases of the
+    other read beyond it are primer or outside the barcode, so they are dropped.
     """
-    Group sequences into F/R pairs
+    f_seq = f_seq.upper()
+    r_seq = str(Seq(r_seq_raw.upper()).reverse_complement())
+    alignment = pairwise2.align.globalms(
+        f_seq, r_seq, *ALIGN_SCORES, penalize_end_gaps=False, one_alignment_only=True
+    )[0]
+    aln_f, aln_r = alignment.seqA, alignment.seqB
+    overlap, identity = overlap_identity(aln_f, aln_r)
 
-    Returns:
-        dict: {sample_name: {'F': SeqRecord, 'R': SeqRecord}}
-    """
-    import re
-
-    pairs = defaultdict(dict)
-    unpaired = []
-
-    for record in sequences:
-        seq_id = record.id
-
-        # Determine if this is F or R using pattern matching
-        # Handles SAMPLE_F and SMP01F_E02_008 formats
-        # F or R followed by an underscore, or at the end of the name
-        if re.search(r"F(_|$)", seq_id):
-            direction = "F"
-        elif re.search(r"R(_|$)", seq_id):
-            direction = "R"
+    if not joins(*overlap_matches(aln_f, aln_r)):
+        # Not joined: keep the read with more good bases (Q20 or more), the forward read on a tie
+        f_good = f_info["q20"] if f_info.get("q20") is not None else len(f_seq)
+        r_good = r_info["q20"] if r_info.get("q20") is not None else len(r_seq)
+        if r_good > f_good:
+            keep = single_read(sample, r_seq_raw, "R", r_info)
         else:
+            keep = single_read(sample, f_seq, "F", f_info)
+        keep.update(
+            overlap=overlap,
+            identity=identity,
+            rejected_pair=True,
+            reads={"F": f_info, "R": r_info},
+            alignment=(aln_f, aln_r),
+        )
+        return keep
+
+    start, end = 0, len(aln_f) - 1
+    f_cols = [i for i, a in enumerate(aln_f) if a != "-"]
+    r_cols = [i for i, b in enumerate(aln_r) if b != "-"]
+    if f_info.get("cut_end") is not None:
+        end = f_cols[-1]       # the forward read was cut before the reverse primer
+    if r_info.get("cut_end") is not None:
+        start = r_cols[0]      # the reverse read was cut before the forward primer
+    ends = {
+        (False, False): "none",
+        (True, False): "start",
+        (False, True): "end",
+        (True, True): "both",
+    }[(r_info.get("cut_end") is not None, f_info.get("cut_end") is not None)]
+
+    letters, codes = [], 0
+    for a, b in zip(aln_f[start:end + 1], aln_r[start:end + 1]):
+        letter, new_code = merge_letter(a, b)
+        if letter != "-":
+            letters.append(letter)
+        codes += new_code
+
+    return {
+        "sample": sample,
+        "sequence": "".join(letters),
+        "source": "merged",
+        "overlap": overlap,
+        "identity": identity,
+        "rejected_pair": False,
+        "ambiguity_codes": codes,
+        "ends_from_primer": ends,
+        "reads": {"F": f_info, "R": r_info},
+        "alignment": (aln_f, aln_r),
+    }
+
+
+def fasta_description(result):
+    """Description written after the sample name in consensus_sequences.fasta."""
+    if result["source"] == "merged":
+        return f"merged identity={result['identity']:.1f}%"
+    return result["source"]
+
+
+# ============================================================================
+# PAIRING
+# ============================================================================
+def pair_reads(records):
+    """{sample: {"F": record, "R": record}} from read names, plus records with no F or R."""
+    pairs, unpaired = {}, []
+    for record in records:
+        parsed = parse_read_name(record.id)
+        if parsed is None:
             unpaired.append(record)
             continue
-
-        sample_name = extract_sample_name(seq_id)
-        if sample_name:
-            pairs[sample_name][direction] = record
-        else:
-            unpaired.append(record)
-
+        sample, direction = parsed
+        pairs.setdefault(sample, {})[direction] = record
     return pairs, unpaired
 
 
-def trim_sequence_ends(seq_str, min_quality_window=20):
-    """
-    Trim N bases and low-quality regions from sequence ends
-
-    Removes:
-    - N bases from start and end
-    - Ambiguous bases (non-ACGT) from ends
-
-    This dramatically speeds up alignment and improves consensus quality
-
-    Args:
-        seq_str: DNA sequence string
-        min_quality_window: minimum window size to keep (default 20bp)
-
-    Returns:
-        str: Trimmed sequence
-    """
-    seq = seq_str.upper()
-
-    # Trim from start - remove N's and non-ACGT bases
-    start = 0
-    while start < len(seq) and seq[start] not in "ACGT":
-        start += 1
-
-    # Trim from end - remove N's and non-ACGT bases
-    end = len(seq)
-    while end > start and seq[end - 1] not in "ACGT":
-        end -= 1
-
-    trimmed = seq[start:end]
-
-    # Keep at least min_quality_window bp, otherwise return empty
-    if len(trimmed) < min_quality_window:
-        return ""
-
-    return trimmed
+def sample_result(sample, reads):
+    """The sequence of one sample from its passed reads."""
+    infos = {d: dict(parse_qc_header(r.description), read=r.id) for d, r in reads.items()}
+    if "F" in reads and "R" in reads:
+        return merge_pair(sample, str(reads["F"].seq), str(reads["R"].seq), infos["F"], infos["R"])
+    direction = "F" if "F" in reads else "R"
+    return single_read(sample, str(reads[direction].seq), direction, infos[direction])
 
 
-def create_consensus(forward_seq, reverse_seq, sample_name):
-    """
-    Create consensus sequence from forward and reverse complement using proper alignment
+# ============================================================================
+# REPORT
+# ============================================================================
+def blocks(seq, size=80):
+    return "\n".join(seq[i:i + size] for i in range(0, len(seq), size))
 
-    For COI barcoding (~700bp amplicon):
-    - F and R reads (~650-700bp each) should overlap almost completely
-    - Use pairwise alignment to find best overlap
-    - Merge sequences in overlap region
 
-    Args:
-        forward_seq: SeqRecord of forward read
-        reverse_seq: SeqRecord of reverse read
-        sample_name: Name for the consensus sequence
-
-    Returns:
-        SeqRecord: Consensus sequence with description
-    """
-    # Reverse complement the reverse read
-    rev_rc = reverse_seq.reverse_complement()
-
-    # Trim low-quality ends BEFORE alignment (much faster!)
-    f_seq = trim_sequence_ends(str(forward_seq.seq))
-    r_seq = trim_sequence_ends(str(rev_rc.seq))
-
-    # Check if sequences are long enough after trimming
-    if len(f_seq) < 100 or len(r_seq) < 100:
-        # Sequences too short after trimming - use original
-        f_seq = str(forward_seq.seq).upper()
-        r_seq = str(rev_rc.seq).upper()
-
-    # For sequences with too many N's, use only central high-quality region
-    # This prevents pairwise2 from hanging on low-complexity regions
-    n_count_f = f_seq.count("N")
-    n_count_r = r_seq.count("N")
-
-    if n_count_f > len(f_seq) * 0.05 or n_count_r > len(r_seq) * 0.05:
-        # Too many N's - use only central 400bp region for alignment
-        f_mid = len(f_seq) // 2
-        r_mid = len(r_seq) // 2
-        f_align = f_seq[max(0, f_mid - 200) : f_mid + 200]
-        r_align = r_seq[max(0, r_mid - 200) : r_mid + 200]
-    else:
-        f_align = f_seq
-        r_align = r_seq
-
-    # Use Bio.pairwise2 (deprecated but faster than PairwiseAligner for this case)
-    # For COI barcoding, F and R should overlap almost completely
-    # globalms: global alignment, match=2, mismatch=-1, gap_open=-2, gap_extend=-1
-    # Returns list of alignments, we take the first (best-scoring) one
-    alignments = pairwise2.align.globalms(
-        f_align, r_align, 2, -1, -2, -1, one_alignment_only=True
-    )
-
-    if alignments:
-        alignment = alignments[0]
-        aligned_f = alignment.seqA
-        aligned_r = alignment.seqB
-
-        # Calculate identity from alignment
-        matches = sum(1 for a, b in zip(aligned_f, aligned_r) if a == b and a != "-")
-        total = sum(1 for a, b in zip(aligned_f, aligned_r) if a != "-" or b != "-")
-        identity = (matches / total * 100) if total > 0 else 0
-
-        # Create consensus from alignment
-        consensus_seq = ""
-        for a, b in zip(aligned_f, aligned_r):
-            if a == b:
-                # Match - use the base
-                consensus_seq += a if a != "-" else ""
-            elif a == "-":
-                # Gap in forward - use reverse
-                consensus_seq += b
-            elif b == "-":
-                # Gap in reverse - use forward
-                consensus_seq += a
-            else:
-                # Mismatch - use forward (arbitrary, could use quality scores)
-                consensus_seq += a
-
-        consensus_source = f"merged ({identity:.1f}% identity)"
-        strategy = (
-            f"pairwise alignment with {identity:.1f}% identity, {matches} matches"
+def alignment_html(aln_f, aln_r):
+    """Forward and reverse-complement reads one above the other, in blocks of 80 columns."""
+    out = ""
+    for i in range(0, len(aln_f), 80):
+        a, b = aln_f[i:i + 80], aln_r[i:i + 80]
+        marks = "".join(
+            " " if x == "-" or y == "-" else "|" if BASES.get(x, set()) & BASES.get(y, set()) else "x"
+            for x, y in zip(a, b)
         )
+        out += f"""
+                            <div style="margin-bottom: 1.5rem; line-height: 1.2;">
+                                <div style="color: var(--cyan); font-weight: 600; margin: 0;">Forward  {i + 1:5d}  {a}</div>
+                                <div style="color: var(--text-secondary); margin: 0.1rem 0;">                {marks}</div>
+                                <div style="color: var(--purple); font-weight: 600; margin: 0;">Rev-Comp {i + 1:5d}  {b}</div>
+                            </div>"""
+    return out
 
-    else:
-        # Fallback: if alignment fails, use longer sequence
-        if len(f_seq) >= len(r_seq):
-            consensus_seq = f_seq
-            consensus_source = "forward"
-            strategy = "alignment failed - using forward"
-        else:
-            consensus_seq = r_seq
-            consensus_source = "reverse"
-            strategy = "alignment failed - using reverse"
 
-    # Create consensus SeqRecord
-    consensus_record = SeqRecord(
-        Seq(consensus_seq),
-        id=sample_name,
-        description=f"consensus from {forward_seq.id} and {reverse_seq.id} (strategy: {strategy})",
+def read_rows(result):
+    rows = ""
+    for direction, info in sorted(result["reads"].items()):
+        cut = info.get("cut_end")
+        rows += f"""
+                            <tr>
+                                <td><code>{html_lib.escape(info.get("read", ""))}</code></td>
+                                <td>{"forward" if direction == "F" else "reverse"}</td>
+                                <td>{info.get("primer_set") or "none"}</td>
+                                <td>{info.get("primer_status")}</td>
+                                <td>{"" if cut is None else f"after base {cut}"}</td>
+                                <td>{"" if info.get("q20") is None else info["q20"]}</td>
+                            </tr>"""
+    return rows
+
+
+ENDS_TEXT = {
+    "none": "no end set by a primer",
+    "start": "start set by the forward primer",
+    "end": "end set by the reverse primer",
+    "both": "both ends set by the primers",
+}
+
+
+def generate_html_report(output_dir, results):
+    """consensus_report.html: one section per sample, plus the settings used."""
+    html_file = output_dir / "consensus_report.html"
+    project_root = Path(__file__).parent.parent.parent
+    css = "\n".join(
+        (project_root / f"modules/styles/{name}.css").read_text()
+        for name in ("base", "components", "reports")
     )
 
-    return consensus_record, consensus_source
-
-
-def generate_html_report(output_dir, pairs, unpaired, consensus_seqs, stats):
-    """Generate HTML report showing consensus generation results using new design system"""
-
-    html_file = output_dir / "consensus_report.html"
-
-    # Read CSS files and embed them
-    project_root = Path(__file__).parent.parent.parent
-    base_css = (project_root / "modules/styles/base.css").read_text()
-    components_css = (project_root / "modules/styles/components.css").read_text()
-    reports_css = (project_root / "modules/styles/reports.css").read_text()
+    merged = sum(r["source"] == "merged" for r in results)
+    single = len(results) - merged
+    rejected = sum(r["rejected_pair"] for r in results)
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -256,424 +319,140 @@ def generate_html_report(output_dir, pairs, unpaired, consensus_seqs, stats):
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Consensus Sequences Report - DNA Barcoding</title>
-
-    <!-- Embedded CSS for reliable loading -->
     <style>
-{base_css}
-
-{components_css}
-
-{reports_css}
+{css}
     </style>
 </head>
 <body>
-    <!-- Report Header -->
     <header class="report-header">
         <h1>🧬 Consensus Sequences Report</h1>
-        <div class="progress-badge">Step 3 of 6</div>
+        <div class="progress-badge">Step 3 of 7</div>
         <div class="report-date">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</div>
     </header>
 
-    <!-- Summary Dashboard -->
     <section class="summary-dashboard">
-        <div class="metric-card metric-success">
-            <div class="metric-value">{stats["consensus_created"]}</div>
-            <div class="metric-label">Consensus Created (F+R)</div>
-            <div class="metric-icon">✓</div>
-        </div>
-
         <div class="metric-card metric-primary">
-            <div class="metric-value">{stats["total_samples"]}</div>
-            <div class="metric-label">Total Samples</div>
+            <div class="metric-value">{len(results)}</div>
+            <div class="metric-label">Samples with a sequence</div>
             <div class="metric-icon">📊</div>
         </div>
-
-        <div class="metric-card metric-{"warning" if stats["only_forward"] + stats["only_reverse"] > 0 else "success"}">
-            <div class="metric-value">{stats["only_forward"] + stats["only_reverse"]}</div>
-            <div class="metric-label">Single Reads (F or R only)</div>
-            <div class="metric-icon">{"⚠" if stats["only_forward"] + stats["only_reverse"] > 0 else "✓"}</div>
+        <div class="metric-card metric-success">
+            <div class="metric-value">{merged}</div>
+            <div class="metric-label">Merged (F+R)</div>
+            <div class="metric-icon">✓</div>
         </div>
-
-        <div class="metric-card metric-{"warning" if stats["unpaired"] > 0 else "success"}">
-            <div class="metric-value">{stats["unpaired"]}</div>
-            <div class="metric-label">Failed to Pair</div>
-            <div class="metric-icon">{"⚠" if stats["unpaired"] > 0 else "✓"}</div>
+        <div class="metric-card metric-{"warning" if single else "success"}">
+            <div class="metric-value">{single}</div>
+            <div class="metric-label">Single read</div>
+            <div class="metric-icon">{"⚠" if single else "✓"}</div>
+        </div>
+        <div class="metric-card metric-{"warning" if rejected else "success"}">
+            <div class="metric-value">{rejected}</div>
+            <div class="metric-label">Pairs not joined</div>
+            <div class="metric-icon">{"⚠" if rejected else "✓"}</div>
         </div>
     </section>
 
-    <!-- Main Content -->
     <main class="report-content">
         <div class="content-section">
-            <!-- Instructions Section -->
             <div class="info-box info-tip" style="margin-bottom: 2rem;">
-                <h3 style="margin-top: 0;">📖 How to Read This Report</h3>
-
-                <h4 style="margin-top: 1rem;">Understanding Consensus Sequences</h4>
-                <p>Sanger sequencing reads DNA from one direction at a time. By sequencing both <strong>forward (F)</strong> and <strong>reverse (R)</strong> strands, we can create more accurate consensus sequences.</p>
-
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin: 1rem 0;">
-                    <div>
-                        <h4 style="margin: 0.5rem 0;">What you'll see below:</h4>
-                        <ul style="margin: 0.5rem 0;">
-                            <li><strong>Forward Read:</strong> Original 5' → 3' sequence</li>
-                            <li><strong>Reverse Read (Original):</strong> Raw reverse strand as sequenced</li>
-                            <li><strong>Reverse Read (Rev Comp):</strong> Reverse read converted to match forward orientation</li>
-                            <li><strong>Consensus Sequence:</strong> The merged sequence used for the next steps</li>
-                        </ul>
-                    </div>
-                    <div>
-                        <h4 style="margin: 0.5rem 0;">Consensus Strategy:</h4>
-                        <ul style="margin: 0.5rem 0;">
-                            <li>The reverse read is reverse complemented, then aligned to the forward read</li>
-                            <li>Where the two reads agree, that base is used</li>
-                            <li>Where they differ, the <strong>forward</strong> base is kept</li>
-                            <li>All sequences below are shown in <strong>full length</strong> for your review</li>
-                        </ul>
-                    </div>
-                </div>
-
-                <p style="margin-top: 1rem;"><strong>💡 Tip:</strong> Click each sample name below to expand and view all four sequences side-by-side. Scroll horizontally to view the complete sequences.</p>
+                <h3 style="margin-top: 0;">📖 How each sequence is made</h3>
+                <ol>
+                    <li>The reverse read is reverse complemented and aligned to the forward read.
+                    Read ends that stick out past the other read are not penalized.</li>
+                    <li>The two reads are joined only if they overlap by at least
+                    <strong>{MIN_OVERLAP} bases</strong> (<code>MIN_OVERLAP</code>, the shortest read
+                    QC keeps) and at least <strong>{MIN_IDENTITY}%</strong> of the overlap agrees
+                    (<code>MIN_IDENTITY</code>: two reads of one PCR product differ only by sequencing
+                    errors, different mosquito species differ by more). N agrees with any base.</li>
+                    <li>Where the joined reads disagree, the IUPAC code for both bases is written
+                    (for example R for A or G), and counted as an ambiguity code.</li>
+                    <li>Where a read was cut at the opposite primer in QC, the sequence ends there:
+                    bases of the other read past that point are dropped.</li>
+                    <li>If the reads are not joined, the sample keeps the read with more Q20 bases
+                    (the forward read on a tie). A sample with one passed read keeps that read.
+                    Both are labeled <strong>single read</strong>.</li>
+                </ol>
+                <p>Both settings are program choices, set at the top of
+                <code>modules/consensus/create_consensus.py</code>.</p>
             </div>
 
-            <h2>Consensus Sequences</h2>
-            <p class="text-secondary"><strong>👇 Click the arrows below to expand</strong> and view detailed sequence comparison and alignment</p>
+            <h2>Samples</h2>
+            <p class="text-secondary"><strong>👇 Click a sample</strong> to see its reads, the alignment and the sequence used next.</p>
 """
 
-    # Show consensus sequences with actual sequence display
-    if stats["consensus_created"] > 0:
-        first_sample = True
-        for sample_name in sorted(pairs.keys()):
-            pair = pairs[sample_name]
-            if "F" in pair and "R" in pair:
-                consensus = next(
-                    (c for c in consensus_seqs if c.id == sample_name), None
-                )
-                if consensus:
-                    # Extract source from description
-                    if "using forward" in consensus.description:
-                        source = "forward"
-                    elif "using reverse" in consensus.description:
-                        source = "reverse"
-                    else:
-                        source = "forward + reverse merged"
-
-                    # Get sequences
-                    def format_seq_blocks(seq, block_size=80):
-                        """Format sequence in blocks of specified size"""
-                        return "\n".join(
-                            seq[i : i + block_size]
-                            for i in range(0, len(seq), block_size)
-                        )
-
-                    f_seq_raw = str(pair["F"].seq).upper()
-                    r_seq_raw = str(pair["R"].seq).upper()
-                    r_rc_seq_raw = str(pair["R"].reverse_complement().seq).upper()
-                    cons_seq_raw = str(consensus.seq).upper()
-
-                    # Create alignment visualization using proper pairwise alignment
-                    def create_alignment_html(seq1, seq2, seq1_name, seq2_name):
-                        """Create HTML visualization using BioPython pairwise alignment"""
-
-                        # Use pairwise2 (faster for HTML visualization)
-                        alignments = pairwise2.align.globalms(seq1, seq2, 2, -1, -2, -1)
-
-                        if not alignments:
-                            return "<p>Alignment failed</p>"
-
-                        alignment = alignments[0]
-                        aligned_seq1 = alignment.seqA
-                        aligned_seq2 = alignment.seqB
-
-                        # Calculate statistics
-                        matches = sum(
-                            1
-                            for a, b in zip(aligned_seq1, aligned_seq2)
-                            if a == b and a != "-"
-                        )
-                        mismatches = sum(
-                            1
-                            for a, b in zip(aligned_seq1, aligned_seq2)
-                            if a != b and a != "-" and b != "-"
-                        )
-                        gaps = sum(
-                            1
-                            for a, b in zip(aligned_seq1, aligned_seq2)
-                            if a == "-" or b == "-"
-                        )
-                        total = len(aligned_seq1)
-                        identity = (
-                            (matches / (total - gaps) * 100)
-                            if (total - gaps) > 0
-                            else 0
-                        )
-
-                        # Create alignment display in blocks of 80
-                        alignment_html = ""
-                        block_size = 80
-                        for i in range(0, total, block_size):
-                            block_seq1 = aligned_seq1[i : i + block_size]
-                            block_seq2 = aligned_seq2[i : i + block_size]
-
-                            # Create match line
-                            match_line = ""
-                            for a, b in zip(block_seq1, block_seq2):
-                                if a == b and a != "-":
-                                    match_line += "|"
-                                elif a == "-" or b == "-":
-                                    match_line += " "
-                                else:
-                                    match_line += "x"
-
-                            alignment_html += f"""
-                            <div style="margin-bottom: 1.5rem; line-height: 1.2;">
-                                <div style="color: var(--cyan); font-weight: 600; margin: 0;">{seq1_name:12s} {i + 1:5d}  {block_seq1}</div>
-                                <div style="color: var(--text-secondary); margin: 0.1rem 0;">            {" " * 5}  {match_line}</div>
-                                <div style="color: var(--purple); font-weight: 600; margin: 0;">{seq2_name:12s} {i + 1:5d}  {block_seq2}</div>
-                            </div>"""
-
-                        # Determine identity color and add explanation
-                        identity_color = (
-                            "var(--status-pass)"
-                            if identity > 70
-                            else "var(--status-warn)"
-                            if identity > 40
-                            else "var(--status-fail)"
-                        )
-
-                        explanation = ""
-                        if identity < 70:
-                            quality_msg = (
-                                "⚠️ Warning" if identity > 40 else "❌ Poor Quality"
-                            )
-                            explanation = f"""
-                            <div style="padding: 1rem; background: rgba(255, 184, 108, 0.1); border-left: 4px solid var(--status-warn); border-radius: var(--radius-md); margin-bottom: 1rem;">
-                                <strong>{quality_msg}: {identity:.1f}% identity</strong>
-                                <p style="margin: 0.5rem 0 0 0; font-size: 0.9rem;">Two reads from the same specimen should agree closely. Low identity suggests:</p>
-                                <ul style="margin: 0.5rem 0 0 1.5rem; font-size: 0.85rem;">
-                                    <li>Sequencing quality issues</li>
-                                    <li>Sample contamination or mixed samples</li>
-                                    <li>Wrong sample pairing (F and R from different specimens)</li>
-                                </ul>
-                            </div>"""
-
-                        stats_html = f"""
-                        {explanation}
-                        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; margin-bottom: 1rem; padding: 1rem; background: var(--bg-secondary); border-radius: var(--radius-md);">
-                            <div style="text-align: center;">
-                                <div style="font-size: 1.5rem; font-weight: 700; color: {identity_color};">{identity:.1f}%</div>
-                                <div style="font-size: 0.75rem; color: var(--text-secondary); text-transform: uppercase;">Identity</div>
-                            </div>
-                            <div style="text-align: center;">
-                                <div style="font-size: 1.5rem; font-weight: 700; color: var(--green);">{matches}</div>
-                                <div style="font-size: 0.75rem; color: var(--text-secondary); text-transform: uppercase;">Matches</div>
-                            </div>
-                            <div style="text-align: center;">
-                                <div style="font-size: 1.5rem; font-weight: 700; color: var(--status-fail);">{mismatches}</div>
-                                <div style="font-size: 0.75rem; color: var(--text-secondary); text-transform: uppercase;">Mismatches</div>
-                            </div>
-                            <div style="text-align: center;">
-                                <div style="font-size: 1.5rem; font-weight: 700; color: var(--text-secondary);">{gaps}</div>
-                                <div style="font-size: 0.75rem; color: var(--text-secondary); text-transform: uppercase;">Gaps</div>
-                            </div>
-                        </div>"""
-
-                        return stats_html + alignment_html
-
-                    alignment_html = create_alignment_html(
-                        f_seq_raw, r_rc_seq_raw, "Forward", "Rev-Comp"
-                    )
-
-                    # Format sequences in blocks
-                    f_seq = format_seq_blocks(f_seq_raw)
-                    r_seq = format_seq_blocks(r_seq_raw)
-                    r_rc_seq = format_seq_blocks(r_rc_seq_raw)
-                    cons_seq = format_seq_blocks(cons_seq_raw)
-
-                    # Create visual sequence comparison (expand first sample by default)
-                    expanded_class = " expanded" if first_sample else ""
-                    first_sample = False
-
-                    html += f"""
-            <div class="collapsible-section section-consensus{expanded_class}">
+    for n, r in enumerate(sorted(results, key=lambda x: x["sample"])):
+        badge = "badge-success" if r["source"] == "merged" else "badge-warning"
+        details = ""
+        if r["overlap"] is not None:
+            details += f"Overlap {r['overlap']} bases, {r['identity']:.1f}% identity. "
+        if r["rejected_pair"]:
+            details += (
+                f"The reads were <strong>not joined</strong> (needs {MIN_OVERLAP} bases and "
+                f"{MIN_IDENTITY}%), so the sample keeps one read. "
+            )
+        if r["source"] == "merged":
+            details += f"{r['ambiguity_codes']} ambiguity code(s). "
+        details += ENDS_TEXT[r["ends_from_primer"]].capitalize() + "."
+        aln = ""
+        if r["alignment"]:
+            aln = f"""
+                    <div class="sequence-box" style="background: var(--bg-purple-light); border-left: 3px solid var(--purple);">
+                        <div class="sequence-header">Forward vs reverse complement (| agree, x differ)</div>
+                        <div class="sequence-content">{alignment_html(*r["alignment"])}</div>
+                    </div>"""
+        html += f"""
+            <div class="collapsible-section section-consensus{" expanded" if n == 0 else ""}">
                 <button class="collapsible-toggle" onclick="this.parentElement.classList.toggle('expanded')" style="cursor: pointer;">
                     <span class="toggle-icon">▶</span>
-                    <strong>{sample_name}</strong>
-                    <span class="badge badge-success">{len(consensus)} bp</span>
-                    <span class="badge badge-primary">{source}</span>
+                    <strong>{html_lib.escape(r["sample"])}</strong>
+                    <span class="badge badge-success">{len(r["sequence"])} bp</span>
+                    <span class="badge {badge}">{r["source"]}</span>
                 </button>
                 <div class="collapsible-content">
-                    <table class="summary-table" style="margin-bottom: 1.5rem;">
-                        <thead>
-                            <tr>
-                                <th>Forward Length</th>
-                                <th>Reverse Length</th>
-                                <th>Consensus Length</th>
-                                <th>Source</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr>
-                                <td>{len(pair["F"])} bp</td>
-                                <td>{len(pair["R"])} bp</td>
-                                <td><strong>{len(consensus)} bp</strong></td>
-                                <td><span class="badge badge-primary">{source}</span></td>
-                            </tr>
+                    <table class="data-table" style="margin-bottom: 1rem;">
+                        <thead><tr><th>Read</th><th>Direction</th><th>Primer set</th><th>Primer</th><th>Cut</th><th>Q20 bases</th></tr></thead>
+                        <tbody>{read_rows(r)}
                         </tbody>
                     </table>
-
-                    <h4 style="margin-top: 1rem;">Sequence Alignment</h4>
-                    <p class="text-secondary" style="margin-bottom: 1rem;">Visual alignment showing overlap between Forward and Reverse Complement reads. <strong>|</strong> = match, <strong>x</strong> = mismatch</p>
-
-                    <div class="sequence-box" style="background: var(--bg-purple-light); border-left: 3px solid var(--purple);">
-                        <div class="sequence-header">Forward vs Reverse Complement Alignment</div>
-                        <div class="sequence-content">{alignment_html}</div>
-                    </div>
-
-                    <h4 style="margin-top: 1.5rem;">Full Sequences</h4>
-
-                    <div class="sequence-box" style="background: var(--bg-cyan-light); border-left: 3px solid var(--cyan);">
-                        <div class="sequence-header">Forward Read ({pair["F"].id})</div>
-                        <div class="sequence-content">{f_seq}</div>
-                    </div>
-
-                    <div class="sequence-box" style="background: var(--bg-pink-light); border-left: 3px solid var(--pink); margin-top: 1rem;">
-                        <div class="sequence-header">Reverse Read - Original ({pair["R"].id})</div>
-                        <div class="sequence-content" style="color: var(--text-secondary);">{r_seq}</div>
-                    </div>
-
-                    <div class="sequence-box" style="background: var(--bg-purple-light); border-left: 3px solid var(--purple); margin-top: 1rem;">
-                        <div class="sequence-header">Reverse Read - Reverse Complement (for comparison)</div>
-                        <div class="sequence-content">{r_rc_seq}</div>
-                    </div>
-
+                    <p>{details}</p>
+{aln}
                     <div class="sequence-box" style="background: var(--bg-green-light); border-left: 3px solid var(--green); margin-top: 1rem;">
-                        <div class="sequence-header">✓ Consensus Sequence (Used for Analysis)</div>
-                        <div class="sequence-content" style="color: var(--green); font-weight: 600;">{cons_seq}</div>
-                        <div style="margin-top: 0.5rem; padding: 0 1rem; font-size: 0.85rem; color: var(--text-secondary);">
-                            This sequence was selected as the consensus and will be used for downstream analysis
-                        </div>
+                        <div class="sequence-header">✓ Sequence used for the next steps ({r["source"]})</div>
+                        <div class="sequence-content" style="color: var(--green); font-weight: 600;">{blocks(r["sequence"])}</div>
                     </div>
                 </div>
-            </div>
-"""
-
-        html += """
-"""
-
-    # Show single reads
-    if stats["only_forward"] > 0 or stats["only_reverse"] > 0:
-        html += f"""
-            <h3 style="margin-top: 2rem;">Single Reads (No Pair)</h3>
-
-            <div class="info-box info-warning">
-                <strong>⚠ Single Direction Reads:</strong>
-                These sequences passed QC but don't have a matching forward/reverse pair. {"They are left out of the consensus file." if stats["pairs_only"] else "They are included in the output as-is."}
-            </div>
-
-            <table class="data-table">
-                <thead>
-                    <tr>
-                        <th>Sample</th>
-                        <th>Direction</th>
-                        <th>Sequence ID</th>
-                        <th>Length</th>
-                    </tr>
-                </thead>
-                <tbody>
-"""
-
-        for sample_name in sorted(pairs.keys()):
-            pair = pairs[sample_name]
-            if "F" in pair and "R" not in pair:
-                html += f"""
-                    <tr class="row-warning">
-                        <td><strong>{sample_name}</strong></td>
-                        <td><span class="badge badge-warning">Forward only</span></td>
-                        <td><code>{pair["F"].id}</code></td>
-                        <td>{len(pair["F"])} bp</td>
-                    </tr>
-                """
-            elif "R" in pair and "F" not in pair:
-                html += f"""
-                    <tr class="row-warning">
-                        <td><strong>{sample_name}</strong></td>
-                        <td><span class="badge badge-warning">Reverse only</span></td>
-                        <td><code>{pair["R"].id}</code></td>
-                        <td>{len(pair["R"])} bp</td>
-                    </tr>
-                """
-
-        html += """
-                </tbody>
-            </table>
-"""
-
-    # Show unpaired sequences if any
-    if stats["unpaired"] > 0:
-        html += f"""
-            <h3 style="margin-top: 2rem;">Unpaired Sequences</h3>
-
-            <div class="info-box info-warning">
-                <strong>⚠ Unpaired Sequences:</strong>
-                {stats["unpaired"]} sequence(s) could not be paired (missing _F or _R suffix). {"Left out of the consensus file." if stats["pairs_only"] else "Included in output as-is."}
             </div>
 """
 
     html += """
         </div>
     </main>
-
-    <!-- Footer with Help -->
     <footer class="report-footer">
         <div class="help-section">
-            <h3>Understanding Consensus Sequences</h3>
-
-            <h4>Why create consensus sequences?</h4>
-            <p>Sanger sequencing reads DNA from one direction at a time. By sequencing both forward (5' to 3') and reverse (3' to 5') strands, we can:</p>
-            <ul>
-                <li><strong>Improve accuracy:</strong> Combine information from both directions</li>
-                <li><strong>Extend coverage:</strong> Forward and reverse reads may cover different regions</li>
-                <li><strong>Validate base calls:</strong> Confirming bases from both strands reduces errors</li>
-            </ul>
-
-            <h4>How is the consensus created?</h4>
-            <p>This pipeline uses a simple consensus strategy:</p>
-            <ol>
-                <li>Reverse complement the reverse (R) read so it matches forward (F) orientation</li>
-                <li>Align the two reads and merge them into one sequence</li>
-                <li>Where both reads have the same base, that base is used; where one read has a gap, the base from the other read is used</li>
-                <li>Where the reads differ, the forward base is kept. Quality scores are not used.</li>
-            </ol>
-
-            <h4>What about single reads?</h4>
-            <p>A sample with only a forward or only a reverse read does not get a consensus, because there is nothing to merge. Consensus sequences from F+R pairs are generally more reliable.</p>
-
-            <h4>What if I have unpaired sequences?</h4>
-            <p>Unpaired sequences lack the standard _F or _R naming convention. Review them to make sure the sample names are correct.</p>
+            <h3>Why join two reads?</h3>
+            <p>Sanger sequencing reads one strand at a time, and each read is weakest at its ends.
+            Reading both strands lets the two reads check each other, and together they cover more
+            of the barcode. A single read is still used, but it has not been checked by a second read.</p>
         </div>
     </footer>
 </body>
 </html>
 """
-
-    with open(html_file, "w") as f:
-        f.write(html)
-
+    html_file.write_text(html)
     return html_file
 
 
+# ============================================================================
+# MAIN
+# ============================================================================
 def main():
     parser = argparse.ArgumentParser(
-        description="Create Consensus Sequences from Forward and Reverse Reads",
-        epilog="""
-Examples:
-  python3 modules/consensus/create_consensus.py results/qc/passed_sequences.fasta results/consensus --pairs-only
-        """,
+        description="Create one sequence per sample from its forward and reverse reads",
+        epilog="Example:\n  python3 modules/consensus/create_consensus.py results/qc/passed_sequences.fasta results/consensus",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-
-    parser.add_argument(
-        "input_fasta", type=Path, help="Input FASTA file with passed sequences from QC"
-    )
+    parser.add_argument("input_fasta", type=Path, help="Input FASTA file with passed sequences from QC")
     parser.add_argument(
         "output_dir",
         type=Path,
@@ -684,127 +463,60 @@ Examples:
     parser.add_argument(
         "--pairs-only",
         action="store_true",
-        help="Only output consensus sequences from F+R pairs (skip forward-only or reverse-only sequences)",
+        help="Only write samples whose two reads were joined",
     )
-
     args = parser.parse_args()
 
     if not args.input_fasta.exists():
-        print_error("No passed reads found. Run ./run-analysis.sh qc first.")
+        print_error(f"No passed reads found. Run {SCRIPT_NAME} qc first.")
         return 1
 
-    # Create output directory
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     print_header("CONSENSUS SEQUENCE GENERATION")
     print_info(f"Input: {args.input_fasta}", indent=False)
     print_info(f"Output: {args.output_dir}", indent=False)
 
-    # Read sequences
     print_step(1, 3, "Reading sequences from QC")
-    sequences = list(SeqIO.parse(args.input_fasta, "fasta"))
-    print_success(f"Found {len(sequences)} sequences")
+    records = list(SeqIO.parse(args.input_fasta, "fasta"))
+    print_success(f"Found {len(records)} sequences")
 
-    # Pair sequences
     print_step(2, 3, "Pairing forward and reverse reads")
-    pairs, unpaired = pair_sequences(sequences)
+    pairs, unpaired = pair_reads(records)
+    for record in unpaired:
+        print_info(f"⚠ {record.id}: no F or R in the read name, kept as a single read")
 
-    stats = {
-        "total_samples": len(pairs) + len(unpaired),
-        "consensus_created": 0,
-        "only_forward": 0,
-        "only_reverse": 0,
-        "unpaired": len(unpaired),
-        "pairs_only": args.pairs_only,
-    }
-
-    # Count pair types
-    for sample_name, pair in pairs.items():
-        if "F" in pair and "R" in pair:
-            stats["consensus_created"] += 1
-            print_info(f"✓ {sample_name}: Found both F and R")
-        elif "F" in pair:
-            stats["only_forward"] += 1
-            print_info(f"⚠ {sample_name}: Forward only")
-        elif "R" in pair:
-            stats["only_reverse"] += 1
-            print_info(f"⚠ {sample_name}: Reverse only")
-
-    if unpaired:
-        print_info(f"⚠ {len(unpaired)} unpaired sequences (no _F or _R suffix)")
-
-    # Create consensus sequences
-    print_step(3, 3, "Creating consensus sequences")
-    if args.pairs_only:
-        print_info(
-            "--pairs-only mode: Only outputting samples with both F and R reads",
-            indent=False,
-        )
-    consensus_seqs = []
-
-    for sample_name, pair in pairs.items():
-        if "F" in pair and "R" in pair:
-            # Create consensus from pair
-            consensus, source = create_consensus(pair["F"], pair["R"], sample_name)
-            consensus_seqs.append(consensus)
-            print_info(
-                f"✓ {sample_name}: Consensus created (using {source}, {len(consensus)} bp)"
-            )
-        elif "F" in pair:
-            # Use forward only (skip if --pairs-only)
-            if args.pairs_only:
-                print_info(
-                    f"✗ {sample_name}: Skipping forward-only sequence (--pairs-only mode)"
-                )
-            else:
-                forward = pair["F"]
-                forward.id = sample_name
-                forward.description = f"forward only from {forward.id}"
-                consensus_seqs.append(forward)
-                print_info(
-                    f"⚠ {sample_name}: Using forward read only ({len(forward)} bp)"
-                )
-        elif "R" in pair:
-            # Use reverse only (skip if --pairs-only)
-            if args.pairs_only:
-                print_info(
-                    f"✗ {sample_name}: Skipping reverse-only sequence (--pairs-only mode)"
-                )
-            else:
-                reverse_rc = pair["R"].reverse_complement()
-                reverse_rc.id = sample_name
-                reverse_rc.description = f"reverse only from {pair['R'].id}"
-                consensus_seqs.append(reverse_rc)
-                print_info(
-                    f"⚠ {sample_name}: Using reverse read only ({len(reverse_rc)} bp)"
-                )
-
-    # Add unpaired sequences as-is (skip if --pairs-only)
+    print_step(3, 3, "Joining the reads of each sample")
+    results = []
+    for sample in sorted(pairs):
+        r = sample_result(sample, pairs[sample])
+        if args.pairs_only and r["source"] != "merged":
+            print_info(f"✗ {sample}: {r['source']}, left out (--pairs-only)")
+            continue
+        results.append(r)
+        print_info(f"{'✓' if r['source'] == 'merged' else '⚠'} {sample}: {fasta_description(r)} ({len(r['sequence'])} bp)")
     if not args.pairs_only:
         for record in unpaired:
-            consensus_seqs.append(record)
-            print_info(f"⚠ {record.id}: Unpaired sequence ({len(record)} bp)")
-    elif unpaired:
-        print_info(f"✗ Skipping {len(unpaired)} unpaired sequences (--pairs-only mode)")
+            results.append(
+                single_read(record.id, str(record.seq), None, dict(parse_qc_header(record.description), read=record.id))
+            )
 
-    # Write consensus sequences
     output_fasta = args.output_dir / "consensus_sequences.fasta"
-    SeqIO.write(consensus_seqs, output_fasta, "fasta")
+    SeqIO.write(
+        [SeqRecord(Seq(r["sequence"]), id=r["sample"], description=fasta_description(r)) for r in results],
+        output_fasta,
+        "fasta",
+    )
     print_success(f"Consensus sequences: {output_fasta}")
 
-    # Generate HTML report
-    html_file = generate_html_report(
-        args.output_dir, pairs, unpaired, consensus_seqs, stats
-    )
+    html_file = generate_html_report(args.output_dir, results)
     print_success(f"HTML report: {html_file}")
 
-    # Summary
+    merged = sum(r["source"] == "merged" for r in results)
     print_header("CONSENSUS GENERATION COMPLETE")
-    print_info(f"Total samples: {stats['total_samples']}", indent=False)
-    print_info(f"✓ Consensus created (F+R): {stats['consensus_created']}", indent=False)
-    print_info(f"⚠ Forward only: {stats['only_forward']}", indent=False)
-    print_info(f"⚠ Reverse only: {stats['only_reverse']}", indent=False)
-    print_info(f"⚠ Unpaired: {stats['unpaired']}", indent=False)
+    print_info(f"Samples with a sequence: {len(results)}", indent=False)
+    print_info(f"✓ Merged (F+R): {merged}", indent=False)
+    print_info(f"⚠ Single read: {len(results) - merged}", indent=False)
 
     print("\n" + "=" * 70)
     print("  NEXT STEPS:")
@@ -815,7 +527,6 @@ Examples:
     print_info("2. Use consensus sequences for alignment:", indent=False)
     print_info(f"   {output_fasta}", indent=False)
     print("=" * 70 + "\n")
-
     return 0
 
 

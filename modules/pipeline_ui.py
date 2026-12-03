@@ -6,6 +6,11 @@ Provides consistent, colorful terminal output for all pipeline steps.
 Uses Rich library for panels, progress bars, and styled text.
 """
 
+import os
+import re
+
+SCRIPT_NAME = os.environ.get("SCRIPT_NAME", "./run-analysis.sh")
+
 try:
     from rich.console import Console
     from rich.table import Table
@@ -76,16 +81,16 @@ WORKFLOW_DIAGRAM = """
 [bold cyan]│[/]  [dim]└──────────┘[/]    [cyan]└──────────┘[/]   [cyan]└──────────┘[/]   [cyan]└──────────┘[/]   [cyan]└──────────┘[/]   [bold cyan]│[/]
 [bold cyan]│[/]  [dim]Chromatograms[/]   [dim]Quality Ctrl[/]   [dim]Stop codons[/]    [dim]Combine reads[/]  [dim]Multi-align[/]    [bold cyan]│[/]
 [bold cyan]│[/]                                                                    [white]│[/]         [bold cyan]│[/]
-[bold cyan]│[/]              [white]┌─────────────────────────────────────────────────────┘[/]         [bold cyan]│[/]
-[bold cyan]│[/]              [white]│[/]                                                               [bold cyan]│[/]
-[bold cyan]│[/]              [white]▼[/]                                                               [bold cyan]│[/]
-[bold cyan]│[/]        [cyan]┌──────────┐[/]                                                          [bold cyan]│[/]
-[bold cyan]│[/]        [cyan]│  BLAST   │[/]                                                          [bold cyan]│[/]
-[bold cyan]│[/]        [cyan]│   NCBI   │[/]                                                          [bold cyan]│[/]
-[bold cyan]│[/]        [cyan]│ database │[/]                                                          [bold cyan]│[/]
-[bold cyan]│[/]        [cyan]└──────────┘[/]                                                          [bold cyan]│[/]
-[bold cyan]│[/]          [bold green]STEP 5[/]                                                              [bold cyan]│[/]
-[bold cyan]│[/]        [dim]Species ID[/]                                                            [bold cyan]│[/]
+[bold cyan]│[/]              [white]┌─────────────────┬───────────────────────────────────┘[/]         [bold cyan]│[/]
+[bold cyan]│[/]              [white]│                 │[/]                                             [bold cyan]│[/]
+[bold cyan]│[/]              [white]▼                 ▼[/]                                             [bold cyan]│[/]
+[bold cyan]│[/]        [cyan]┌──────────┐[/]      [cyan]┌──────────┐[/]                                        [bold cyan]│[/]
+[bold cyan]│[/]        [cyan]│  BLAST   │[/]      [cyan]│   TREE   │[/]                                        [bold cyan]│[/]
+[bold cyan]│[/]        [cyan]│   NCBI   │[/]      [cyan]│ IQ-TREE  │[/]                                        [bold cyan]│[/]
+[bold cyan]│[/]        [cyan]│ database │[/]      [cyan]│ + refs   │[/]                                        [bold cyan]│[/]
+[bold cyan]│[/]        [cyan]└──────────┘[/]      [cyan]└──────────┘[/]                                        [bold cyan]│[/]
+[bold cyan]│[/]          [bold green]STEP 5[/]            [bold green]STEP 6[/]                                            [bold cyan]│[/]
+[bold cyan]│[/]        [dim]Species ID[/]        [dim]Relationships[/]                                       [bold cyan]│[/]
 [bold cyan]│[/]                                                                              [bold cyan]│[/]
 [bold cyan]└──────────────────────────────────────────────────────────────────────────────┘[/]
 """
@@ -98,13 +103,14 @@ COMPLETION_BANNER = """
 [bold green]║[/]                                                                              [bold green]║[/]
 [bold green]╠══════════════════════════════════════════════════════════════════════════════╣[/]
 [bold green]║[/]                                                                              [bold green]║[/]
-[bold green]║[/]   Your results are ready in the [cyan]results/[/] directory:                          [bold green]║[/]
+{RESULTS_LINE}
 [bold green]║[/]                                                                              [bold green]║[/]
 [bold green]║[/]   [bold cyan]📊 qc/[/]             Quality control report                                  [bold green]║[/]
 [bold green]║[/]   [bold cyan]🔤 frame/[/]          Reading frame and stop codons                           [bold green]║[/]
 [bold green]║[/]   [bold cyan]🧬 consensus/[/]      Consensus sequences                                     [bold green]║[/]
 [bold green]║[/]   [bold cyan]📐 alignment/[/]      Sequence alignment                                      [bold green]║[/]
 [bold green]║[/]   [bold cyan]🦟 blast/[/]          Species identification                                  [bold green]║[/]
+[bold green]║[/]   [bold cyan]🌳 tree/[/]           Tree of your samples and the known species              [bold green]║[/]
 [bold green]║[/]                                                                              [bold green]║[/]
 [bold green]║[/]   [bold white]Open the HTML reports in your browser to explore![/]                          [bold green]║[/]
 [bold green]║[/]                                                                              [bold green]║[/]
@@ -200,6 +206,20 @@ STEP_BANNERS = {
 [bold green]│[/]                                                             [bold green]│[/]
 [bold green]└─────────────────────────────────────────────────────────────┘[/]
 """,
+    6: """
+[bold green]┌─────────────────────────────────────────────────────────────┐[/]
+[bold green]│[/]  [bold white]STEP 6: PHYLOGENETIC TREE[/] 🌳                               [bold green]│[/]
+[bold green]├─────────────────────────────────────────────────────────────┤[/]
+[bold green]│[/]                                                             [bold green]│[/]
+[bold green]│[/]   Aligned samples + reference mosquitoes                    [bold green]│[/]
+[bold green]│[/]                         [cyan]│[/]                                   [bold green]│[/]
+[bold green]│[/]                         [cyan]▼[/]                                   [bold green]│[/]
+[bold green]│[/]   [cyan]IQ-TREE[/]: best model, 1000 ultrafast bootstraps           [bold green]│[/]
+[bold green]│[/]                                                             [bold green]│[/]
+[bold green]│[/]   [dim]Which known species does each sample group with?[/]        [bold green]│[/]
+[bold green]│[/]                                                             [bold green]│[/]
+[bold green]└─────────────────────────────────────────────────────────────┘[/]
+""",
 }
 
 
@@ -224,7 +244,7 @@ def print_workflow():
     if RICH_AVAILABLE:
         console.print(WORKFLOW_DIAGRAM)
     else:
-        print("\n[.ab1] → [QC] → [FRAME] → [CONSENSUS] → [ALIGN] → [BLAST]\n")
+        print("\n[.ab1] → [QC] → [FRAME] → [CONSENSUS] → [ALIGN] → [BLAST] and [TREE]\n")
 
 
 def print_step_banner(step_num: int):
@@ -238,6 +258,7 @@ def print_step_banner(step_num: int):
             3: "Consensus Sequences",
             4: "Sequence Alignment",
             5: "Species Identification",
+            6: "Phylogenetic Tree",
         }
         name = step_names.get(step_num, f"Step {step_num}")
         print(f"\n{'=' * 60}")
@@ -263,15 +284,20 @@ def print_step_header(step_num: int, total_steps: int, title: str):
         print(f"{'━' * 68}\n")
 
 
-def print_completion():
-    """Print completion banner."""
+def print_completion(results: str = "results", script: str = SCRIPT_NAME):
+    """Print the completion banner for the results folder that the script wrote."""
     if RICH_AVAILABLE:
-        console.print(COMPLETION_BANNER)
+        results_line = (
+            f"   Your results from [cyan]{script}[/] are ready in [cyan]{results}/[/]:"
+        )
+        pad = 78 - len(re.sub(r"\[/?[a-z ]*\]", "", results_line))
+        results_line = f"[bold green]║[/]{results_line}{' ' * max(pad, 1)}[bold green]║[/]"
+        console.print(COMPLETION_BANNER.replace("{RESULTS_LINE}", results_line))
     else:
         print("\n" + "=" * 70)
         print("   ✓ ANALYSIS COMPLETE!")
         print("=" * 70)
-        print("\nYour results are in the results/ directory.\n")
+        print(f"\nYour results from {script} are in {results}/ (qc, frame, consensus, alignment, blast, tree).\n")
 
 
 def print_success(message: str):
@@ -361,7 +387,7 @@ if __name__ == "__main__":
     print_banner()
     print_workflow()
 
-    for i in range(1, 6):
+    for i in range(1, 7):
         print_step_banner(i)
 
     # Demo messages

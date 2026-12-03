@@ -5,6 +5,7 @@ Combines your consensus sequences with the reference sequences, aligns them,
 and generates a visualization.
 """
 
+import html as html_lib
 import subprocess
 import sys
 import time
@@ -18,14 +19,11 @@ from rich.text import Text
 
 # Add parent directory to path to import Rich utilities
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from rich_utils import print_error, print_success  # noqa: E402
+from rich_utils import SCRIPT_NAME, print_error, print_success  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_REFERENCES = (
     REPO_ROOT / "data" / "reference_sequences" / "socal_mosquitoes.fasta"
-)
-MAX_DISPLAY_SEQS = (
-    20  # this report shows at most this many sequences (max_seqs setting)
 )
 
 
@@ -85,6 +83,13 @@ def run_mafft(input_fasta, output_aligned, num_sequences):
     return True
 
 
+def sample_label(description):
+    """How a class sample's sequence was made, from its consensus FASTA description
+    ('merged identity=99.5%' or 'single read (forward)'); empty for reference sequences."""
+    rest = description.split(" ", 1)[1] if " " in description else ""
+    return rest if rest.startswith(("merged", "single read")) else ""
+
+
 def generate_alignment_stats(alignment_file):
     """Generate alignment statistics"""
     alignment = AlignIO.read(alignment_file, "fasta")
@@ -98,6 +103,7 @@ def generate_alignment_stats(alignment_file):
     for record in alignment:
         seq_stats = {
             "id": record.id,
+            "label": sample_label(record.description),
             "length": len(str(record.seq).replace("-", "")),
             "gaps": str(record.seq).count("-"),
             "percent_gaps": round(
@@ -109,14 +115,12 @@ def generate_alignment_stats(alignment_file):
     return stats
 
 
-def generate_visual_alignment(
-    alignment_file, max_seqs=MAX_DISPLAY_SEQS, chunk_size=100
-):
+def generate_visual_alignment(alignment_file, chunk_size=100):
     """Generate heatmap-style visual alignment with grayscale conservation boxes"""
     alignment = AlignIO.read(alignment_file, "fasta")
 
-    # Limit display to max_seqs sequences
-    display_seqs = alignment[:max_seqs] if len(alignment) > max_seqs else alignment
+    # Every sequence is shown
+    display_seqs = alignment
     aln_length = alignment.get_alignment_length()
 
     # Calculate conservation for each position
@@ -192,8 +196,6 @@ def generate_html_report(stats, alignment_file, output_file):
 
     visual_alignment = generate_visual_alignment(alignment_file)
     display_note = ""
-    if stats["num_sequences"] > MAX_DISPLAY_SEQS:
-        display_note = f"<p><em>The picture below shows the first {MAX_DISPLAY_SEQS} of {stats['num_sequences']} sequences. All sequences are in aligned_sequences.fasta.</em></p>"
 
     # Calculate metrics
     avg_gaps = (
@@ -352,7 +354,7 @@ def generate_html_report(stats, alignment_file, output_file):
     <!-- Report Header -->
     <header class="report-header">
         <h1>🧬 Sequence Alignment Report</h1>
-        <div class="progress-badge">Step 4 of 6</div>
+        <div class="progress-badge">Step 4 of 7</div>
         <div class="report-date">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</div>
     </header>
 
@@ -434,6 +436,7 @@ def generate_html_report(stats, alignment_file, output_file):
                 <thead>
                     <tr>
                         <th>Sequence ID</th>
+                        <th>How it was made</th>
                         <th>Original Length (bp)</th>
                         <th>Gaps Added</th>
                         <th>Gap %</th>
@@ -452,6 +455,7 @@ def generate_html_report(stats, alignment_file, output_file):
         )
         html += f"""                    <tr class="{row_class}">
                         <td><code>{seq["id"]}</code></td>
+                        <td>{html_lib.escape(seq["label"]) or "reference"}</td>
                         <td>{seq["length"]}</td>
                         <td>{seq["gaps"]}</td>
                         <td><span class="badge badge-{"success" if seq["percent_gaps"] < 5 else "warning" if seq["percent_gaps"] < 10 else "fail"}">{seq["percent_gaps"]}%</span></td>
@@ -520,7 +524,7 @@ def main():
     output_dir = Path(args[1])
 
     if not consensus_fasta.exists():
-        print("No consensus sequences found. Run ./run-analysis.sh consensus first.")
+        print(f"No consensus sequences found. Run {SCRIPT_NAME} consensus first.")
         sys.exit(1)
     if not references.exists():
         print(f"Reference file not found: {references}")

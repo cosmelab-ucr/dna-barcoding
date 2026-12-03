@@ -1,0 +1,19 @@
+# Primer set used for each class-read sample from last year (15 samples, all hoque).
+# All 15 were mosquitoes sequenced with the Hoque primers; source: the course instructor, 2026-12-02.
+# Sample codes are as in the .ab1 file names; sequences in data/primer_sequences.tsv.
+sample	primer_set
+SMP01	hoque
+SMP02	hoque
+SMP03	hoque
+SMP04	hoque
+SMP05	hoque
+SMP06	hoque
+SMP07	hoque
+SMP08	hoque
+SMP09	hoque
+SMP10	hoque
+SMP11	hoque
+SMP12	hoque
+SMP13	hoque
+SMP14	hoque
+SMP15	hoque

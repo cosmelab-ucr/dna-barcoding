@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Reading frame check for passing Sanger reads (step 2 of 6).
+Reading frame check for passing Sanger reads (step 2 of 7).
 
 Usage: python3 modules/reading_frame/check_frame.py INPUT_FASTA OUTPUT_DIR
 
@@ -20,6 +20,7 @@ from Bio.Seq import Seq
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from rich_utils import (  # noqa: E402
+    SCRIPT_NAME,
     print_complete,
     print_error,
     print_header,
@@ -165,7 +166,7 @@ def generate_html_report(results, details, output_file):
 <body>
     <header class="report-header">
         <h1>Reading Frame Report</h1>
-        <div class="progress-badge">Step 2 of 6</div>
+        <div class="progress-badge">Step 2 of 7</div>
         <div class="report-date">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</div>
     </header>
 
@@ -236,7 +237,7 @@ def main():
 
     print_header("DNA BARCODING READING FRAME CHECK")
     if not input_fasta.exists():
-        print_error("No passed reads found. Run ./run-analysis.sh qc first.")
+        print_error(f"No passed reads found. Run {SCRIPT_NAME} qc first.")
         sys.exit(1)
 
     print_info(f"Input: {input_fasta}", indent=False)
@@ -245,7 +246,7 @@ def main():
     print_step(1, 2, "Reading passed sequences")
     records = list(SeqIO.parse(str(input_fasta), "fasta"))
     if not records:
-        print_error("No passed reads found. Run ./run-analysis.sh qc first.")
+        print_error(f"No passed reads found. Run {SCRIPT_NAME} qc first.")
         sys.exit(1)
     print_success(f"Found {len(records)} reads")
 

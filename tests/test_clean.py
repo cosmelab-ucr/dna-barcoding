@@ -14,18 +14,23 @@ from Bio import SeqIO
 
 ROOT = Path(__file__).resolve().parent.parent
 OLD_WORDS = re.compile(
-    r"Classroom|autograd|git push|\bsubmit\b|submission/|IQ-TREE|iqtree|\btrees?\b|phylogen|Fall 2025",
+    r"Classroom|autograd|git push|\bsubmit\b|submission/|Fall 2025",
     re.I,
 )
 NAMES = [n for n in os.getenv("SAMPLE_NAMES_2025", "").split(",") if n]
 
 
-def repo_files(skip=(".git", "results", "tests")):
+# Spec Kit and instructor folders describe the course machinery itself, so they are not checked.
+# The tree step is part of the course again (Lab 10), so tree words are no longer banned.
+NOT_COURSE = (".specify", "specs", ".claude", ".agents", "hpc", ".apptainer", ".worktrees")
+
+
+def repo_files(skip=(".git", "results", "results_fall_2026", "tests")):
     for p in ROOT.rglob("*"):
         parts = p.relative_to(ROOT).parts
         if (
             p.is_file()
-            and parts[0] not in skip + (".ruff_cache",)
+            and parts[0] not in skip + NOT_COURSE + (".ruff_cache",)
             and "__pycache__" not in parts
         ):
             yield p

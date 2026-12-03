@@ -4,7 +4,12 @@ Species Identification using BLAST
 Queries sequences against NCBI GenBank database
 """
 
+import hashlib
+import html as html_lib
+import os
+import signal
 import sys
+import tempfile
 from pathlib import Path
 from Bio import SeqIO
 from Bio.Blast import NCBIWWW, NCBIXML
@@ -14,6 +19,9 @@ from io import StringIO
 
 # Add modules directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+# The command the student typed (./run-analysis.sh or ./lab10-analysis.sh), for messages
+SCRIPT_NAME = os.environ.get("SCRIPT_NAME", "./run-analysis.sh")
 try:
     from pipeline_ui import (
         print_success,
@@ -51,72 +59,219 @@ REPO_ROOT = Path(__file__).parent.parent.parent
 RANKING_NOTE = "BLAST ranks hits by score, so read every hit, not only the first, before naming a species."
 
 
-def blast_sequence(sequence, seq_id, show_progress=True, xml_file=None):
-    """BLAST a single sequence against GenBank"""
-    start_time = time.time()
 
-    try:
-        # Run BLAST (this takes time - it's querying NCBI)
-        result_handle = NCBIWWW.qblast(
-            "blastn", "nt", sequence, hitlist_size=5, megablast=True
+# NCBI's own guidelines (https://blast.ncbi.nlm.nih.gov/doc/blast-help/developerinfo.html)
+# NCBI guideline: do not contact the server more often than once every 10 seconds.
+BLAST_SPACING = 10
+# Program choice: one retry covers a brief network or NCBI error without doubling the class's load on NCBI.
+BLAST_ATTEMPTS = 2
+# Program choice: longer than the NCBI spacing rule, so a brief error has time to clear.
+BLAST_RETRY_PAUSE = 30
+# Biopython's own warning point (it warns after 600 s but never stops); here the search is stopped (signal.alarm).
+BLAST_TIME_LIMIT = 600
+
+# NCBI asks programs for a tool name and a contact email, so it can write before blocking a
+# program that overloads the server. The email is read from NCBI_EMAIL (the instructor sets it);
+# it is not written in this public repository. Unset: no email is sent.
+NCBIWWW.tool = "ENTM201L-dna-barcoding"
+NCBIWWW.email = os.environ.get("NCBI_EMAIL") or None
+
+SETTINGS_TEXT = [
+    ("BLAST_SPACING", "seconds", "NCBI guideline: no more than one contact with the server every 10 seconds"),
+    ("BLAST_ATTEMPTS", "tries", "program choice: one retry covers a brief network or NCBI error without doubling the load on NCBI"),
+    ("BLAST_RETRY_PAUSE", "seconds", "program choice: longer than the NCBI spacing rule, so a brief error has time to clear"),
+    ("BLAST_TIME_LIMIT", "seconds", "Biopython warns after 600 s but never stops; the search is stopped at this limit"),
+]
+
+SEARCH_SETTINGS = {"program": "blastn", "database": "nt", "hitlist_size": 5, "megablast": True}
+
+_last_contact = 0.0
+
+
+def _sha256(data):
+    if isinstance(data, str):
+        data = data.encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def parse_blast_xml(text):
+    """Read a saved NCBI BLAST XML answer: query length and the top hits (first HSP of each)."""
+    record = NCBIXML.read(StringIO(text))
+    query_length = record.query_letters
+    hits = []
+    for alignment in record.alignments[:5]:
+        if not alignment.hsps:
+            continue
+        hsp = alignment.hsps[0]
+        hits.append(
+            {
+                "accession": alignment.accession,
+                "definition": alignment.hit_def or alignment.title,
+                "length": alignment.length,
+                "e_value": hsp.expect,
+                "bit_score": hsp.bits,
+                "identity": hsp.identities,
+                "alignment_length": hsp.align_length,
+                "percent_identity": round(100 * hsp.identities / hsp.align_length, 2),
+                "query_start": hsp.query_start,
+                "query_end": hsp.query_end,
+                "query_coverage": round(
+                    100 * (hsp.query_end - hsp.query_start + 1) / query_length, 1
+                ),
+            }
         )
-        # Save the XML answer in results/blast/
-        xml_text = result_handle.read()
-        Path(xml_file).write_text(xml_text)
-        result_handle = StringIO(xml_text)
+    return {"query_length": query_length, "hits": hits}
 
-        # Parse results
-        blast_record = NCBIXML.read(result_handle)
 
-        hits = []
-        for alignment in blast_record.alignments[:5]:
-            for hsp in alignment.hsps:
-                hits.append(
-                    {
-                        "accession": alignment.accession,
-                        "definition": alignment.title,
-                        "length": alignment.length,
-                        "e_value": hsp.expect,
-                        "identity": hsp.identities,
-                        "alignment_length": hsp.align_length,
-                        "percent_identity": round(
-                            100 * hsp.identities / hsp.align_length, 2
-                        ),
-                    }
-                )
-                break  # Only get first HSP per alignment
+def _wait_for_spacing():
+    """Wait until BLAST_SPACING seconds have passed since the last contact with NCBI."""
+    last = max(_last_contact, getattr(NCBIWWW.qblast, "previous", 0) or 0)
+    while True:
+        remaining = last + BLAST_SPACING - time.time()
+        if remaining <= 0:
+            return
+        time.sleep(remaining)
 
-        elapsed = time.time() - start_time
-        return {
-            "sequence_id": seq_id,
-            "status": "SUCCESS",
-            "top_hit": hits[0] if hits else None,
-            "all_hits": hits,
-            "elapsed_time": elapsed,
-        }
 
-    except Exception as e:
-        elapsed = time.time() - start_time
-        return {
-            "sequence_id": seq_id,
-            "status": "ERROR",
-            "error": str(e),
-            "elapsed_time": elapsed,
-        }
+class _TimeLimit(Exception):
+    pass
+
+
+def _one_search(sequence):
+    """One BLAST search with spacing, Biopython's wait reset and the time limit. Returns XML text."""
+    global _last_contact
+    _wait_for_spacing()
+
+    def on_alarm(signum, frame):
+        raise _TimeLimit(f"no answer within {BLAST_TIME_LIMIT} seconds")
+
+    old = signal.signal(signal.SIGALRM, on_alarm)
+    signal.alarm(int(BLAST_TIME_LIMIT))
+    try:
+        # Biopython spaces its status checks from qblast.previous (20 s, then 60 s)
+        NCBIWWW.qblast.previous = time.time()
+        handle = NCBIWWW.qblast("blastn", "nt", sequence, hitlist_size=5, megablast=True)
+        return handle.read()
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+        _last_contact = max(time.time(), getattr(NCBIWWW.qblast, "previous", 0) or 0)
+
+
+def _check_xml(xml_text, sequence):
+    """Parse the answer and confirm it is for a query of this length. Returns the parsed answer."""
+    answer = parse_blast_xml(xml_text)
+    if answer["query_length"] != len(sequence):
+        raise ValueError(
+            f"answer is for a {answer['query_length']}-base query, the sequence has {len(sequence)}"
+        )
+    return answer
+
+
+def _load_saved(seq_id, sequence, output_dir):
+    """Return the parsed saved answer if every check passes, else None."""
+    xml_file = output_dir / f"{seq_id}.xml"
+    json_file = output_dir / f"{seq_id}.json"
+    try:
+        if not (xml_file.is_file() and json_file.is_file()):
+            return None
+        meta = json.loads(json_file.read_text())
+        xml_bytes = xml_file.read_bytes()
+        if meta.get("query_sha256") != _sha256(sequence):
+            return None
+        if meta.get("settings") != SEARCH_SETTINGS:
+            return None
+        if meta.get("xml_sha256") != _sha256(xml_bytes):
+            return None
+        return _check_xml(xml_bytes.decode(), sequence)
+    except Exception:
+        return None
+
+
+def _save_answer(seq_id, sequence, xml_text, output_dir):
+    """Save in the order that leaves either no .json or a .json that matches its XML."""
+    xml_file = output_dir / f"{seq_id}.xml"
+    json_file = output_dir / f"{seq_id}.json"
+    json_file.unlink(missing_ok=True)
+    tmp_xml = output_dir / f"{seq_id}.xml.tmp"
+    tmp_xml.write_text(xml_text)
+    answer = _check_xml(tmp_xml.read_text(), sequence)
+    os.replace(tmp_xml, xml_file)
+    meta = {
+        "query_sha256": _sha256(sequence),
+        "settings": SEARCH_SETTINGS,
+        "xml_sha256": _sha256(xml_file.read_bytes()),
+    }
+    tmp_json = output_dir / f"{seq_id}.json.tmp"
+    tmp_json.write_text(json.dumps(meta, indent=2))
+    os.replace(tmp_json, json_file)
+    return answer
+
+
+def blast_sequence(sequence, seq_id, output_dir, label=""):
+    """Reuse a saved answer or search NCBI (BLAST_ATTEMPTS tries); save each answer before returning."""
+    output_dir = Path(output_dir)
+    start_time = time.time()
+    result = {"sequence_id": seq_id, "label": label}
+    answer = _load_saved(seq_id, sequence, output_dir)
+    reused = answer is not None
+    error = None
+    if not reused:
+        for attempt in range(1, BLAST_ATTEMPTS + 1):
+            try:
+                xml_text = _one_search(sequence)
+                answer = _save_answer(seq_id, sequence, xml_text, output_dir)
+                break
+            except Exception as e:
+                error = f"{type(e).__name__}: {e}" if not str(e) else str(e)
+                answer = None
+                if attempt < BLAST_ATTEMPTS:
+                    time.sleep(BLAST_RETRY_PAUSE)
+    elapsed = time.time() - start_time
+    if answer is None:
+        result.update({"status": "ERROR", "error": error, "reused": False})
+    else:
+        hits = answer["hits"]
+        result.update(
+            {
+                "status": "SUCCESS",
+                "top_hit": hits[0] if hits else None,
+                "all_hits": hits,
+                "reused": reused,
+            }
+        )
+    result["elapsed_time"] = elapsed
+    return result
+
+
+# Words that start the description after the organism name in a GenBank title
+DESCRIPTION_WORDS = {
+    "isolate", "voucher", "strain", "clone", "haplotype", "specimen", "culture", "mitochondrion",
+    "mitochondrial", "cytochrome", "COI", "COX1", "gene", "partial", "complete", "genomic",
+    "genome", "chromosome", "whole",
+}
 
 
 def extract_species_name(definition):
-    """Extract species name from BLAST definition"""
-    # Definition format: "gi|xxx|gb|YYY| Genus species ..."
-    parts = definition.split()
-    # Find genus and species (usually after accession info)
-    for i, part in enumerate(parts):
-        if not part.startswith(("gi|", "gb|", "ref|")) and len(part) > 2:
-            # Found genus, get genus + species
-            if i + 1 < len(parts):
-                return f"{parts[i]} {parts[i + 1]}"
-            return parts[i]
-    return " ".join(parts[1:3])  # Fallback
+    """The organism name of a BLAST title, as recorded: the words before the description.
+
+    'Aedes aegypti isolate X ...' -> 'Aedes aegypti'; 'Peucetia cf. viridans isolate ...' ->
+    'Peucetia cf. viridans'; 'Culex pipiens sensu lato isolate ...' keeps 'sensu lato'. An
+    unnamed species ends at 'sp.' ('Dasyhelea sp. BIOUG21253-A08 ...' -> 'Dasyhelea sp.').
+    Old titles start with identifiers ('gi|123|gb|AB1234.1| Culex pipiens ...'); those are skipped.
+    """
+    words = [w for w in definition.split() if "|" not in w and w not in ("ID:", "UNVERIFIED:")]
+    name = []
+    for word in words:
+        bare = word.rstrip(",;")
+        if bare in DESCRIPTION_WORDS or bare.startswith("("):
+            break
+        name.append(bare)
+        if bare == "sp." or word != bare:  # 'sp.' or a comma ends the name
+            break
+    return " ".join(name)
+
+
 
 
 def get_common_name(species):
@@ -188,7 +343,7 @@ def generate_html_report(results, output_file):
     <!-- Report Header -->
     <header class="report-header">
         <h1>🔬 Species Identification Report</h1>
-        <div class="progress-badge">Step 5 of 6</div>
+        <div class="progress-badge">Step 5 of 7</div>
         <div class="report-date">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</div>
     </header>
 
@@ -233,19 +388,22 @@ def generate_html_report(results, output_file):
 
     # Generate results for each sequence
     for result in results:
-        seq_id = result["sequence_id"]
+        seq_id = html_lib.escape(str(result["sequence_id"]))
+        label = html_lib.escape(str(result.get("label", "")))
+        saved_note = " (saved answer reused)" if result.get("reused") else ""
 
         if result["status"] == "ERROR":
             html += f"""
             <div class="collapsible-section">
                 <button class="collapsible-toggle">
                     <span class="toggle-icon">▶</span>
-                    <strong>{seq_id}</strong>
-                    <span class="badge badge-fail">ERROR</span>
+                    <strong>{seq_id}</strong> <span>{label}</span>
+                    <span class="badge badge-fail">no answer from NCBI</span>
                 </button>
                 <div class="collapsible-content">
                     <div class="info-box info-error">
-                        <strong>⚠️ BLAST Error:</strong> {result["error"]}
+                        <strong>⚠️ no answer from NCBI:</strong> {html_lib.escape(str(result.get("error", "")))}
+                        <p>Run {SCRIPT_NAME} blast again; only the samples without an answer are sent.</p>
                     </div>
                 </div>
             </div>
@@ -257,12 +415,12 @@ def generate_html_report(results, output_file):
             <div class="collapsible-section">
                 <button class="collapsible-toggle">
                     <span class="toggle-icon">▶</span>
-                    <strong>{seq_id}</strong>
-                    <span class="badge badge-warning">NO HITS</span>
+                    <strong>{seq_id}</strong> <span>{label}</span>
+                    <span class="badge badge-warning">no match</span>
                 </button>
                 <div class="collapsible-content">
                     <div class="info-box info-warning">
-                        <strong>⚠️ No BLAST hits found</strong>
+                        <strong>⚠️ no match: NCBI found no similar sequence.</strong>
                         This sequence may be too short or of poor quality.
                     </div>
                 </div>
@@ -272,8 +430,8 @@ def generate_html_report(results, output_file):
 
         # Successful identification
         top = result["top_hit"]
-        species = extract_species_name(top["definition"])
-        common = get_common_name(species)
+        species = html_lib.escape(extract_species_name(top["definition"]))
+        common = html_lib.escape(get_common_name(species))
         identity = top["percent_identity"]
 
         # Determine badge color
@@ -289,7 +447,7 @@ def generate_html_report(results, output_file):
             <div class="collapsible-section expanded">
                 <button class="collapsible-toggle">
                     <span class="toggle-icon">▶</span>
-                    <strong>{seq_id}</strong>
+                    <strong>{seq_id}</strong> <span>{label}{saved_note}</span>
                     <span class="badge {badge_class}">{identity}% match</span>
                     <em style="margin-left: auto; color: var(--text-secondary);">{species}</em>
                 </button>
@@ -304,8 +462,9 @@ def generate_html_report(results, output_file):
                             {f'<div style="color: var(--text-secondary); margin-top: 0.25rem;">{common}</div>' if common else ""}
                             <div style="margin-top: 0.5rem;">
                                 <span class="badge {badge_class}">{identity}% identity</span>
+                                <span class="badge badge-secondary">query coverage: {top["query_coverage"]}%</span>
                                 <span class="badge badge-secondary">E-value: {top["e_value"]:.2e}</span>
-                                <span class="badge badge-secondary">Accession: {top["accession"]}</span>
+                                <span class="badge badge-secondary">Accession: {html_lib.escape(top["accession"])}</span>
                             </div>
                         </div>
                     </div>
@@ -319,6 +478,7 @@ def generate_html_report(results, output_file):
                                 <th>Species</th>
                                 <th>Accession</th>
                                 <th>Identity %</th>
+                                <th>Query coverage %</th>
                                 <th>E-value</th>
                             </tr>
                         </thead>
@@ -327,7 +487,7 @@ def generate_html_report(results, output_file):
 
         # Add all hits
         for i, hit in enumerate(result["all_hits"], 1):
-            hit_species = extract_species_name(hit["definition"])
+            hit_species = html_lib.escape(extract_species_name(hit["definition"]))
             hit_identity = hit["percent_identity"]
             row_class = (
                 "row-pass"
@@ -348,8 +508,9 @@ def generate_html_report(results, output_file):
                             <tr class="{row_class}">
                                 <td>{i}</td>
                                 <td><em>{hit_species}</em></td>
-                                <td><code>{hit["accession"]}</code></td>
+                                <td><code>{html_lib.escape(hit["accession"])}</code></td>
                                 <td><span class="badge {badge_class}">{hit_identity}%</span></td>
+                                <td>{hit["query_coverage"]}</td>
                                 <td>{hit["e_value"]:.2e}</td>
                             </tr>
 """
@@ -359,6 +520,18 @@ def generate_html_report(results, output_file):
                     </table>
                 </div>
             </div>
+"""
+
+    settings_rows = "".join(
+        f"<tr><td><code>{n}</code></td><td>{globals()[n]} {u}</td><td>{html_lib.escape(r)}</td></tr>"
+        for n, u, r in SETTINGS_TEXT
+    )
+    html += f"""
+            <h4 style="margin-top: 1.5rem;">Search settings</h4>
+            <table class="data-table">
+                <thead><tr><th>Setting</th><th>Value</th><th>Reason</th></tr></thead>
+                <tbody>{settings_rows}</tbody>
+            </table>
 """
 
     html += """
@@ -414,8 +587,71 @@ def generate_html_report(results, output_file):
         f.write(html)
 
 
+def _say(rich_text, plain_text):
+    if RICH_AVAILABLE and console:
+        console.print(rich_text)
+    else:
+        print(plain_text)
+
+
+def run_blast_step(input_fasta, output_dir):
+    """Identify every consensus sequence. Returns 0 when all have an answer, 1 otherwise."""
+    input_fasta = Path(input_fasta)
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with open(input_fasta) as handle:
+        sequences = list(SeqIO.parse(handle, "fasta"))
+    total = len(sequences)
+
+    _say("\n[bold cyan]🔬 BLAST Species Identification[/]", "\n🔬 BLAST Species Identification")
+    _say(f"Found [bold]{total}[/] sequence(s) to identify\n", f"Found {total} sequence(s) to identify\n")
+
+    results = []
+    for i, record in enumerate(sequences, 1):
+        seq_id = record.id
+        label = record.description[len(seq_id):].strip()
+        _say(
+            f"[bold cyan]━━━ Sequence {i}/{total}: {seq_id} ━━━[/]",
+            f"━━━ Sequence {i}/{total}: {seq_id} ━━━",
+        )
+        result = blast_sequence(str(record.seq), seq_id, output_dir, label)
+        results.append(result)
+        elapsed = result.get("elapsed_time", 0)
+        if result["status"] == "ERROR":
+            _say(
+                f"  [bold red]✗[/] no answer from NCBI: {result['error']} [dim]({elapsed:.1f}s)[/]",
+                f"  ✗ no answer from NCBI: {result['error']} [{elapsed:.1f}s]",
+            )
+        elif result["top_hit"]:
+            top = result["top_hit"]
+            species = extract_species_name(top["definition"])
+            note = " (saved answer)" if result["reused"] else ""
+            _say(
+                f"  [bold green]✓[/] Found: [italic]{species}[/] {top['percent_identity']}% identity, "
+                f"{top['query_coverage']}% coverage{note}",
+                f"  ✓ Found: {species} ({top['percent_identity']}% identity, "
+                f"{top['query_coverage']}% coverage){note}",
+            )
+        else:
+            _say("  [bold yellow]⚠[/] no match", "  ⚠ no match")
+
+    with open(output_dir / "blast_results.json", "w") as f:
+        json.dump(results, f, indent=2)
+    html_file = output_dir / "blast_report.html"
+    generate_html_report(results, html_file)
+    print_success(f"HTML report: {html_file}")
+    print_success(f"JSON results: {output_dir / 'blast_results.json'}")
+
+    failed = [r["sequence_id"] for r in results if r["status"] == "ERROR"]
+    if failed:
+        print_error(f"{len(failed)} sample(s) have no answer: {', '.join(failed)}")
+        print_error(f"NCBI BLAST did not answer. Run {SCRIPT_NAME} blast again.")
+        return 1
+    return 0
+
+
 def main():
-    """Main identification function"""
+    """Command line: identify_species.py CONSENSUS_FASTA OUTPUT_DIR"""
     args = sys.argv[1:]
     if len(args) < 2:
         print(
@@ -424,174 +660,10 @@ def main():
         sys.exit(1)
 
     input_fasta = Path(args[0])
-    output_dir = Path(args[1])
-    output_dir.mkdir(parents=True, exist_ok=True)
-
     if not input_fasta.exists():
-        print("No consensus sequences found. Run ./run-analysis.sh consensus first.")
+        print(f"No consensus sequences found. Run {SCRIPT_NAME} consensus first.")
         sys.exit(1)
-
-    # Read sequences
-    sequences = list(SeqIO.parse(input_fasta, "fasta"))
-    total = len(sequences)
-
-    if RICH_AVAILABLE and console:
-        console.print("\n[bold cyan]🔬 BLAST Species Identification[/]")
-        console.print("[dim]Querying NCBI GenBank database...[/]\n")
-        console.print(f"Found [bold]{total}[/] sequence(s) to identify\n")
-    else:
-        print("\n🔬 BLAST Species Identification")
-        print("Querying NCBI GenBank database...\n")
-        print(f"Found {total} sequence(s) to identify\n")
-
-    # BLAST each sequence with progress feedback
-    results = []
-    total_time = 0
-
-    for i, record in enumerate(sequences, 1):
-        seq_id = record.id
-
-        # Show progress with Rich if available
-        if RICH_AVAILABLE and console:
-            console.print(f"[bold cyan]━━━ Sequence {i}/{total}: {seq_id} ━━━[/]")
-
-            # Use spinner while BLASTing
-            with console.status(
-                f"[bold purple]BLASTing {seq_id}...[/] [dim](this may take 10-30 seconds)[/]",
-                spinner="dots",
-            ):
-                result = blast_sequence(
-                    str(record.seq),
-                    seq_id,
-                    xml_file=output_dir / f"{seq_id}.xml",
-                )
-        else:
-            print(f"━━━ Sequence {i}/{total}: {seq_id} ━━━")
-            print(f"  BLASTing {seq_id}... (this may take 10-30 seconds)")
-            result = blast_sequence(
-                str(record.seq),
-                seq_id,
-                xml_file=output_dir / f"{seq_id}.xml",
-            )
-
-        results.append(result)
-        elapsed = result.get("elapsed_time", 0)
-        total_time += elapsed
-
-        # Show result for this sequence
-        if result["status"] == "SUCCESS" and result["top_hit"]:
-            top = result["top_hit"]
-            species = extract_species_name(top["definition"])
-            identity = top["percent_identity"]
-
-            if RICH_AVAILABLE and console:
-                badge_color = (
-                    "green" if identity >= 97 else "yellow" if identity >= 90 else "red"
-                )
-                console.print(
-                    f"  [bold green]✓[/] Found: [italic]{species}[/] [{badge_color}]{identity}%[/] [dim]({elapsed:.1f}s)[/]"
-                )
-            else:
-                print(f"  ✓ Found: {species} ({identity}%) [{elapsed:.1f}s]")
-        elif result["status"] == "ERROR":
-            if RICH_AVAILABLE and console:
-                console.print(
-                    f"  [bold red]✗[/] Error: {result['error']} [dim]({elapsed:.1f}s)[/]"
-                )
-            else:
-                print(f"  ✗ Error: {result['error']} [{elapsed:.1f}s]")
-        else:
-            if RICH_AVAILABLE and console:
-                console.print(
-                    f"  [bold yellow]⚠[/] No hits found [dim]({elapsed:.1f}s)[/]"
-                )
-            else:
-                print(f"  ⚠ No hits found [{elapsed:.1f}s]")
-
-        # NCBI asks for no more than one request every 10 seconds:
-        # https://blast.ncbi.nlm.nih.gov/doc/blast-help/developerinfo.html
-        if i < total:
-            wait_time = 10
-            if RICH_AVAILABLE and console:
-                console.print(
-                    f"  [dim]Waiting {wait_time}s before next query (NCBI rate limit)...[/]\n"
-                )
-            else:
-                print(
-                    f"  Waiting {wait_time}s before next query (NCBI rate limit)...\n"
-                )
-            time.sleep(wait_time)
-
-    # Generate outputs
-    if RICH_AVAILABLE and console:
-        console.print("\n[bold cyan]━━━ Generating Reports ━━━[/]")
-    else:
-        print("\n━━━ Generating Reports ━━━")
-
-    # HTML report
-    html_file = output_dir / "blast_report.html"
-    generate_html_report(results, html_file)
-    print_success(f"HTML report: {html_file}")
-
-    # JSON report
-    json_file = output_dir / "identification_results.json"
-    with open(json_file, "w") as f:
-        json.dump(results, f, indent=2)
-    print_success(f"JSON report: {json_file}")
-
-    # Summary
-    success = sum(1 for r in results if r["status"] == "SUCCESS" and r["top_hit"])
-    errors = sum(1 for r in results if r["status"] == "ERROR")
-
-    if RICH_AVAILABLE and console:
-        console.print("\n[bold cyan]━━━ Summary ━━━[/]")
-        console.print(f"  Total sequences: [bold]{len(results)}[/]")
-        console.print(f"  Successfully identified: [bold green]{success}[/]")
-        if errors > 0:
-            console.print(f"  Errors: [bold red]{errors}[/]")
-        console.print(f"  Total BLAST time: [bold]{total_time:.1f}s[/]")
-    else:
-        print("\n━━━ Summary ━━━")
-        print(f"  Total sequences: {len(results)}")
-        print(f"  Successfully identified: {success}")
-        print(f"  Errors: {errors}")
-        print(f"  Total BLAST time: {total_time:.1f}s")
-
-    if success > 0:
-        if RICH_AVAILABLE and console:
-            console.print("\n[bold cyan]🦟 Species Identified:[/]")
-        else:
-            print("\n🦟 Species Identified:")
-
-        for result in results:
-            if result["status"] == "SUCCESS" and result["top_hit"]:
-                top = result["top_hit"]
-                species = extract_species_name(top["definition"])
-                identity = top["percent_identity"]
-                common = get_common_name(species)
-
-                if RICH_AVAILABLE and console:
-                    badge_color = (
-                        "green"
-                        if identity >= 97
-                        else "yellow"
-                        if identity >= 90
-                        else "red"
-                    )
-                    common_str = f" [dim]({common})[/]" if common else ""
-                    console.print(
-                        f"  [bold]{result['sequence_id']}[/]: [italic]{species}[/]{common_str} [{badge_color}]{identity}%[/]"
-                    )
-                else:
-                    common_str = f" ({common})" if common else ""
-                    print(
-                        f"  {result['sequence_id']}: {species}{common_str} ({identity}%)"
-                    )
-
-    # A failed request must stop the run, so the step is not reported complete
-    if errors > 0:
-        print_error("NCBI BLAST did not answer. Run ./run-analysis.sh blast again.")
-        sys.exit(1)
+    sys.exit(run_blast_step(input_fasta, Path(args[1])))
 
 
 if __name__ == "__main__":

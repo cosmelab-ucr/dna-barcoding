@@ -22,6 +22,15 @@ import html as html_lib
 # Import Rich utilities (with fallback)
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from rich_utils import print_header, print_step, print_success, print_info  # noqa: E402
+from primers.primers import (  # noqa: E402
+    PRIMER_ANCHOR,
+    PRIMER_MAX_MISMATCHES,
+    SampleSheetError,
+    find_opposite_primer,
+    load_primers,
+    load_sample_sheet,
+    parse_read_name,
+)
 
 # This program's own settings (its choices, not a universal standard).
 # The report tells students which lines of this file hold them.
@@ -286,7 +295,56 @@ def trim_low_quality_ends(
     return trimmed_seq, trimmed_qual, trim_start, trim_end
 
 
-def analyze_chromatogram(ab1_file, output_dir=None):
+def primer_trim(original_seq, trim_start, trim_end, primer_set, primers, direction):
+    """Cut a quality-trimmed read just before the opposite PCR primer.
+
+    The read is searched only inside the part kept by the quality trim. If the primer is found
+    there, the read ends just before it. If it is found only in the trimmed-away end, the status
+    is "low-quality end only" and nothing more is cut.
+
+    Returns the read's primer fields (data-model.md, Read) plus kept_start and kept_end, the
+    0-based slice of the original read that is kept.
+    """
+    kept_start, kept_end = trim_start, len(original_seq) - trim_end
+    fields = {
+        "primer_set": primer_set,
+        "opposite_primer": None,
+        "primer_found": False,
+        "primer_status": "no sample sheet",
+        "primer_mismatches": None,
+        "primer_cut": None,
+    }
+    if primer_set and primers and direction in ("F", "R"):
+        pair = primers[primer_set]
+        fields["opposite_primer"] = pair["R" if direction == "F" else "F"].name
+        hit = find_opposite_primer(original_seq[kept_start:kept_end], pair, direction)
+        if hit is not None:
+            kept_end = kept_start + hit.position
+            fields.update(
+                primer_found=True,
+                primer_status="found",
+                primer_mismatches=hit.mismatches,
+                primer_cut=kept_end,  # 1-based position of the last kept base
+            )
+        elif find_opposite_primer(original_seq, pair, direction) is not None:
+            fields["primer_status"] = "low-quality end only"
+        else:
+            fields["primer_status"] = "not found"
+    fields.update(kept_start=kept_start, kept_end=kept_end, final_length=kept_end - kept_start)
+    return fields
+
+
+def fasta_header(read_id, q20, trim_start, fields):
+    """FASTA header of a passed read (contracts/data-files.md): what consensus needs to know."""
+    cut_end = fields["primer_cut"] if fields["primer_cut"] is not None else "none"
+    return (
+        f">{read_id} q20={q20} primer_set={fields['primer_set'] or 'none'} "
+        f"primer={fields['primer_status'].replace(' ', '_')} "
+        f"trim_start={trim_start} cut_end={cut_end}"
+    )
+
+
+def analyze_chromatogram(ab1_file, output_dir=None, primer_set=None, primers=None):
     """Analyze a single .ab1 chromatogram file"""
     try:
         record = SeqIO.read(ab1_file, "abi")
@@ -321,8 +379,19 @@ def analyze_chromatogram(ab1_file, output_dir=None):
         trimmed_seq, trimmed_qual, trim_start, trim_end = trim_low_quality_ends(
             original_seq, quality_scores
         )
-        if not qc_pass:
+        # Then cut just before the opposite primer (for every read; only passed reads are written)
+        parsed = parse_read_name(ab1_file.name)
+        direction = parsed[1] if parsed else None
+        primer_fields = primer_trim(
+            original_seq, trim_start, trim_end, primer_set, primers, direction
+        )
+        kept_start, kept_end = primer_fields.pop("kept_start"), primer_fields.pop("kept_end")
+        if qc_pass:
+            trimmed_seq = original_seq[kept_start:kept_end]
+            trimmed_qual = quality_scores[kept_start:kept_end]
+        else:
             trimmed_seq = original_seq
+            trimmed_qual = quality_scores
 
         result = {
             "file": ab1_file.name,
@@ -341,7 +410,10 @@ def analyze_chromatogram(ab1_file, output_dir=None):
             "trim_start": trim_start,
             "trim_end": trim_end,
             # bases_trimmed counts only bases removed from the FASTA output (passed reads)
-            "bases_trimmed": (trim_start + trim_end) if qc_pass else 0,
+            "bases_trimmed": (seq_length - len(trimmed_seq)) if qc_pass else 0,
+            # bases at Q20 or more in the written read (consensus uses it to pick a single read)
+            "q20_written": sum(1 for q in trimmed_qual if q >= HIGH_QUALITY_CUTOFF),
+            **primer_fields,
         }
 
         # Generate chromatogram plot if output_dir provided
@@ -440,10 +512,12 @@ def generate_quality_heatmap(quality_scores):
     return heatmap_html
 
 
-def generate_html_report(results, output_file, trace_panels=None):
+def generate_html_report(results, output_file, trace_panels=None, samples=None, sheet_used=True):
     """Generate HTML report with chromatogram visualizations using new design system
 
     trace_panels: list of dicts (title, image, note) for the Trace problems page.
+    samples: the qc_samples.json entries (one per sample); sheet_used: False when the read set
+    has no sample sheet, so no primer was cut.
     """
     from datetime import datetime
 
@@ -470,6 +544,40 @@ def generate_html_report(results, output_file, trace_panels=None):
     chromatogram_css = (project_root / "modules/styles/chromatogram.css").read_text()
 
     settings_lines = settings_line_numbers()
+    samples = samples or []
+    no_reads = [s for s in samples if s["status"] == "no reads found"]
+
+    if sheet_used:
+        primer_html = f"""
+                    <li>Each read is then cut just before the opposite PCR primer, which is primer DNA,
+                    not mosquito DNA. The primer is searched in the part kept by the quality trim. The
+                    read meets the primer from the primer's 3' end, and where the PCR product ends
+                    the read runs off its template, so its last bases are miscalled (often a run of
+                    A's). Only the primer's last {PRIMER_ANCHOR} bases are matched
+                    (<code>PRIMER_ANCHOR</code>), with at most {PRIMER_MAX_MISMATCHES} mismatch
+                    (<code>PRIMER_MAX_MISMATCHES</code>: 10% of {PRIMER_ANCHOR}, cutadapt's default
+                    error rate). Both are set in <code>modules/primers/primers.py</code>. A read that
+                    runs off its template before those bases keeps its quality-trimmed end
+                    ("not found"). The primer set of each sample comes from the read set's sample
+                    sheet, <code>primers.tsv</code>.</li>"""
+    else:
+        primer_html = """
+                    <li><strong>No sample sheet</strong> was found for these reads, so no primer was
+                    cut: the reads are trimmed by quality only.</li>"""
+
+    if no_reads:
+        rows = "".join(
+            f"<tr><td>{html_lib.escape(s['sample'])}</td><td>{html_lib.escape(s['primer_set'] or 'none')}</td></tr>"
+            for s in no_reads
+        )
+        no_reads_html = f"""
+            <div class="info-box info-warning" style="margin-top: 1rem;">
+                <strong>No reads found</strong> for {len(no_reads)} sample(s) listed in the sample sheet:
+                <table class="data-table"><thead><tr><th>Sample</th><th>Primer set</th></tr></thead>
+                <tbody>{rows}</tbody></table>
+            </div>"""
+    else:
+        no_reads_html = ""
 
     def line_ref(name):
         if name in settings_lines:
@@ -828,12 +936,18 @@ def generate_html_report(results, output_file, trace_panels=None):
     <!-- Report Header -->
     <header class="report-header">
         <h1>🔬 Quality Control Report</h1>
-        <div class="progress-badge">Step 1 of 6</div>
+        <div class="progress-badge">Step 1 of 7</div>
         <div class="report-date">Generated: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</div>
     </header>
 
     <!-- Summary Dashboard -->
     <section class="summary-dashboard">
+        <div class="metric-card metric-primary">
+            <div class="metric-value">{len(samples) if samples else len(results)}</div>
+            <div class="metric-label">{"Samples" if samples else "Reads"}</div>
+            <div class="metric-icon">🧬</div>
+        </div>
+
         <div class="metric-card metric-success">
             <div class="metric-value">{passed}</div>
             <div class="metric-label">Passed QC</div>
@@ -879,7 +993,7 @@ def generate_html_report(results, output_file, trace_panels=None):
                 <ul>
                     <li>A read fails if its average quality is below Q{MIN_AVG_QUALITY}{line_ref("MIN_AVG_QUALITY")}.</li>
                     <li>A read fails if fewer than {MIN_FRACTION_HIGH_QUALITY:.0%} of its bases have quality Q{HIGH_QUALITY_CUTOFF} or more{line_ref("MIN_FRACTION_HIGH_QUALITY")}.</li>
-                    <li>Ends are trimmed with a {TRIM_WINDOW} base sliding window{line_ref("TRIM_WINDOW")}, until the window's average reaches quality Q{TRIM_MIN_QUALITY}{line_ref("TRIM_MIN_QUALITY")}.</li>
+                    <li>Ends are trimmed with a {TRIM_WINDOW} base sliding window{line_ref("TRIM_WINDOW")}, until the window's average reaches quality Q{TRIM_MIN_QUALITY}{line_ref("TRIM_MIN_QUALITY")}.</li>{primer_html}
                 </ul>
                 <p>These are this program's choices, not a universal standard. They are set in
                 <code>modules/quality_control/qc_chromatograms.py</code> (line numbers above).
@@ -904,6 +1018,7 @@ def generate_html_report(results, output_file, trace_panels=None):
                     </ul>
                 </div>
             </div>
+{no_reads_html}
 {trace_problems_html}
 """
 
@@ -966,6 +1081,10 @@ def generate_html_report(results, output_file, trace_panels=None):
                                     <th>📊 Q≥20 Bases</th>
                                     <th>📉 Q<20 Bases</th>
                                     <th>🎯 Status</th>
+                                    <th>Primer set</th>
+                                    <th>Primer</th>
+                                    <th>Mismatches</th>
+                                    <th>Cut at base</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -976,6 +1095,10 @@ def generate_html_report(results, output_file, trace_panels=None):
                                     <td>{result.get("high_quality_bases", 0)} / {length}</td>
                                     <td>{result.get("low_quality_bases", 0)} / {length}</td>
                                     <td><span class="badge badge-{status_class}">{status_upper}</span></td>
+                                    <td>{result.get("primer_set") or "none"}</td>
+                                    <td>{result.get("primer_status", "")}</td>
+                                    <td>{"" if result.get("primer_mismatches") is None else result["primer_mismatches"]}</td>
+                                    <td>{"" if result.get("primer_cut") is None else result["primer_cut"]}</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -994,6 +1117,11 @@ def generate_html_report(results, output_file, trace_panels=None):
                 f"Grey shading marks the trimmed ends: {result['trim_start']} bases at the 5' end "
                 f"and {result['trim_end']} bases at the 3' end."
             )
+            if result.get("primer_cut") is not None:
+                caption += (
+                    f" The read is then cut just before the opposite primer"
+                    f" ({result.get('opposite_primer')}): it ends at base {result['primer_cut']}."
+                )
             if status != "PASS":
                 caption += " This read failed QC, so this trim is shown for information only and the read is not written to passed_sequences.fasta."
             trace_caption = f"""
@@ -1176,6 +1304,26 @@ def generate_html_report(results, output_file, trace_panels=None):
         f.write(html)
 
 
+def sample_summary(sheet, read_names):
+    """One entry per sample: every sample in the sheet plus any sample seen only in read files."""
+    reads = {}
+    for name in read_names:
+        parsed = parse_read_name(name)
+        sample = parsed[0] if parsed else Path(name).stem
+        reads.setdefault(sample, []).append(name)
+    names = list(sheet) if sheet else []
+    names += [s for s in sorted(reads) if s not in names]
+    return [
+        {
+            "sample": s,
+            "primer_set": sheet.get(s) if sheet else None,
+            "reads": sorted(reads.get(s, [])),
+            "status": "reads found" if reads.get(s) else "no reads found",
+        }
+        for s in names
+    ]
+
+
 def main():
     """Main QC function"""
     # Parse arguments
@@ -1203,6 +1351,19 @@ Examples:
         help="TSV listing trace problem examples "
         "(columns: read, problem, start, end, note; "
         "default: data/trace_examples.tsv in the repository)",
+    )
+    parser.add_argument(
+        "--sample-sheet",
+        type=str,
+        default=None,
+        help="TSV with the primer set of each sample (columns: sample, primer_set); "
+        "without it, reads are trimmed by quality only",
+    )
+    parser.add_argument(
+        "--primers",
+        type=str,
+        default=str(Path(__file__).parent.parent.parent / "data" / "primer_sequences.tsv"),
+        help="TSV of primer sequences (default: data/primer_sequences.tsv)",
     )
 
     args = parser.parse_args()
@@ -1236,6 +1397,16 @@ Examples:
         return (stem, "")
 
     ab1_files = sorted(ab1_files, key=sort_key)
+
+    # Primer set of each sample, from the sample sheet (none: quality trimming only)
+    primers = load_primers(args.primers)
+    try:
+        sheet = load_sample_sheet(args.sample_sheet, [f.name for f in ab1_files], primers)
+    except SampleSheetError as e:
+        print(f"\nERROR: {e}")
+        sys.exit(1)
+    if sheet is None:
+        print_info("No sample sheet found: reads are trimmed by quality only, no primer is cut.", indent=False)
     print_success(f"Found {len(ab1_files)} chromatogram files")
     for f in ab1_files:
         print_info(f"• {f.name}")
@@ -1249,13 +1420,22 @@ Examples:
 
     for i, ab1_file in enumerate(ab1_files, 1):
         print_info(f"[{i}/{len(ab1_files)}] {ab1_file.name}...", indent=True)
-        result = analyze_chromatogram(ab1_file, output_dir=output_dir)
+        parsed = parse_read_name(ab1_file.name)
+        primer_set = sheet.get(parsed[0]) if (sheet and parsed) else None
+        result = analyze_chromatogram(
+            ab1_file, output_dir=output_dir, primer_set=primer_set, primers=primers
+        )
         results.append(result)
 
-        # Save passed sequences to FASTA (using trimmed sequence)
+        # Save passed sequences to FASTA (trimmed and cut before the opposite primer)
         if result["qc_status"] == "PASS" and "trimmed_sequence" in result:
             passed_sequences.append(
-                {"id": ab1_file.stem, "seq": result["trimmed_sequence"]}
+                {
+                    "header": fasta_header(
+                        ab1_file.stem, result["q20_written"], result["trim_start"], result
+                    ),
+                    "seq": result["trimmed_sequence"],
+                }
             )
             # Log with trimming info
             trim_info = ""
@@ -1300,7 +1480,10 @@ Examples:
         else Path(__file__).parent.parent.parent / "data" / "trace_examples.tsv"
     )
     trace_panels = build_trace_panels(trace_examples_path, input_dir)
-    generate_html_report(results, html_file, trace_panels=trace_panels)
+    samples = sample_summary(sheet, [f.name for f in ab1_files])
+    generate_html_report(
+        results, html_file, trace_panels=trace_panels, samples=samples, sheet_used=sheet is not None
+    )
     print_success(f"HTML report: {html_file}")
 
     # JSON report
@@ -1308,13 +1491,16 @@ Examples:
     with open(json_file, "w") as f:
         json.dump(results, f, indent=2)
     print_success(f"JSON data: {json_file}")
+    samples_file = output_dir / "qc_samples.json"
+    samples_file.write_text(json.dumps(samples, indent=2))
+    print_success(f"Samples: {samples_file}")
 
     # FASTA file for passed sequences
     if passed_sequences:
         fasta_file = output_dir / "passed_sequences.fasta"
         with open(fasta_file, "w") as f:
             for seq in passed_sequences:
-                f.write(f">{seq['id']}\n{seq['seq']}\n")
+                f.write(f"{seq['header']}\n{seq['seq']}\n")
         print_success(f"Passed sequences: {fasta_file}")
 
     # Final Summary

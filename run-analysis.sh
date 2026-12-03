@@ -1,20 +1,30 @@
 #!/bin/bash
 # DNA Barcoding Analysis - Simple Workflow (Codespaces Version)
-# Run one step:        ./run-analysis.sh qc | frame | consensus | align | blast | zip
-# Run all six steps:   ./run-analysis.sh
+# Run one step:          ./run-analysis.sh qc | frame | consensus | align | blast | tree | zip
+# Run all seven steps:   ./run-analysis.sh
+#
+# This analyzes last year's class reads (data/class_reads). ./lab10-analysis.sh runs the same
+# steps on the fall 2026 reads by setting the five settings below; students never set them.
 
 set -e
 
 # Suppress Python deprecation warnings (BioPython pairwise2)
 export PYTHONWARNINGS="ignore::DeprecationWarning"
 
-OUTPUT_DIR="results"
+# Settings (defaults: last year's class reads, Lab 9)
+READS_DIR="${READS_DIR:-data/class_reads}"
+SAMPLE_SHEET="${SAMPLE_SHEET:-$READS_DIR/primers.tsv}"
+OUTPUT_DIR="${OUTPUT_DIR:-results}"
+ZIP_FILE="${ZIP_FILE:-dna-barcoding-results.zip}"
+SCRIPT_NAME="${SCRIPT_NAME:-./run-analysis.sh}"
+export SCRIPT_NAME   # the Python steps name this script in their messages
+
 STEP="${1:-all}"
 
 case "$STEP" in
-  all | qc | frame | consensus | align | blast | zip) ;;
+  all | qc | frame | consensus | align | blast | tree | zip) ;;
   *)
-    echo "✗ Unknown step: $STEP. Use qc, frame, consensus, align, blast or zip (or nothing for all six)."
+    echo "✗ Unknown step: $STEP. Use qc, frame, consensus, align, blast, tree or zip (or nothing for all seven)."
     exit 1
     ;;
 esac
@@ -25,19 +35,20 @@ run() { [ "$STEP" = all ] || [ "$STEP" = "$1" ]; }
 # Stop with one sentence when the input of a step is missing
 need() {
   if [ ! -s "$1" ]; then
-    echo "✗ $1 not found. Run ./run-analysis.sh $2 first."
+    echo "✗ $1 not found. Run $SCRIPT_NAME $2 first."
     exit 1
   fi
 }
 
 # Create output directories automatically
-mkdir -p $OUTPUT_DIR/{qc,frame,consensus,alignment,blast}
+mkdir -p $OUTPUT_DIR/{qc,frame,consensus,alignment,blast,tree}
 
 # Start logging
 LOG_FILE="$OUTPUT_DIR/analysis.log"
 exec > >(tee -a "$LOG_FILE") 2>&1
 echo "=== Analysis Started: $STEP ==="
 echo "☁️  Environment: GitHub Codespaces"
+echo "🧬 Reads: $READS_DIR"
 echo "📝 Log file: $LOG_FILE"
 echo ""
 
@@ -53,10 +64,18 @@ if run qc; then
   # Remove reads passed by an earlier run
   rm -f $OUTPUT_DIR/qc/passed_sequences.fasta
 
+  # The trace examples are reads of last year's class
+  TRACE_ARGS=()
+  if [ "$READS_DIR" = data/class_reads ]; then
+    TRACE_ARGS=(--trace-examples data/trace_examples.tsv)
+  fi
+
   python3 modules/quality_control/qc_chromatograms.py \
-    data/class_reads/ \
+    "$READS_DIR/" \
     $OUTPUT_DIR/qc/ \
-    --trace-examples data/trace_examples.tsv
+    --sample-sheet "$SAMPLE_SHEET" \
+    --primers data/primer_sequences.tsv \
+    "${TRACE_ARGS[@]}"
 
   echo "✓ Step 1 complete! Open: $OUTPUT_DIR/qc/qc_report.html"
 fi
@@ -80,10 +99,11 @@ if run consensus; then
   # Show Step 3 banner
   python3 modules/show_welcome.py --step 3
 
+  # Every sample with a passed read gets a sequence: a merged pair or its single read
   python3 -W ignore::DeprecationWarning modules/consensus/create_consensus.py \
     $OUTPUT_DIR/qc/passed_sequences.fasta \
     $OUTPUT_DIR/consensus/ \
-    --pairs-only 2>&1 | grep -v "BiopythonDeprecationWarning\|Bio.pairwise2\|warnings.warn"
+    2>&1 | grep -v "BiopythonDeprecationWarning\|Bio.pairwise2\|warnings.warn"
   [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
 
   echo "✓ Step 3 complete! Open: $OUTPUT_DIR/consensus/consensus_report.html"
@@ -117,29 +137,45 @@ if run blast; then
   echo "✓ Step 5 complete! Open: $OUTPUT_DIR/blast/blast_report.html"
 fi
 
-# Step 6: everything in results/ plus a README.txt, in one zip to download
+if run tree; then
+  need $OUTPUT_DIR/alignment/aligned_sequences.fasta align
+
+  # Show Step 6 banner
+  python3 modules/show_welcome.py --step 6
+
+  # One tree of the class samples and the reference species, from the step 4 alignment
+  python3 modules/phylogeny/build_tree.py \
+    $OUTPUT_DIR/alignment/aligned_sequences.fasta \
+    $OUTPUT_DIR/tree/
+
+  echo "✓ Step 6 complete! Open: $OUTPUT_DIR/tree/tree_report.html"
+fi
+
+# Step 7: everything in the results folder plus a README.txt, in one zip to download
 if run zip; then
   need $OUTPUT_DIR/qc/qc_report.html qc
 
-  ZIP_FILE="dna-barcoding-results.zip"
-  python3 - "$ZIP_FILE" "$OUTPUT_DIR" <<'PY'
+  python3 - "$ZIP_FILE" "$OUTPUT_DIR" "$READS_DIR" <<'PY'
 import re
 import sys
 import zipfile
 from pathlib import Path
 
-zip_file, results = sys.argv[1], Path(sys.argv[2])
-readme = """DNA Barcoding results, ENTM201L
+zip_file, results, reads = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+r = results.as_posix()
+readme = f"""DNA Barcoding results, ENTM201L
+Reads analyzed: {reads}
 
 Unzip this folder, then double click a report to open it in your web browser.
 Every report opens without internet.
 
-results/qc/qc_report.html                 Step 1: the quality of each read, with its trace
-results/frame/frame_report.html           Step 2: the reading frame and stop codons
-results/consensus/consensus_report.html   Step 3: forward and reverse reads joined into one sequence
-results/alignment/alignment_report.html   Step 4: your sequences next to known species
-results/blast/blast_report.html           Step 5: BLAST hits, which species it is
-results/analysis.log                      everything the terminal printed
+{r}/qc/qc_report.html                 Step 1: the quality of each read, with its trace
+{r}/frame/frame_report.html           Step 2: the reading frame and stop codons
+{r}/consensus/consensus_report.html   Step 3: forward and reverse reads joined into one sequence
+{r}/alignment/alignment_report.html   Step 4: your sequences next to known species
+{r}/blast/blast_report.html           Step 5: BLAST hits, which species it is
+{r}/tree/tree_report.html             Step 6: the tree of your samples and the known species
+{r}/analysis.log                      everything the terminal printed
 
 A report is missing if its step was not run.
 """
@@ -153,14 +189,14 @@ with zipfile.ZipFile(zip_file, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(f, f.as_posix())
 PY
   echo ""
-  echo "✓ Step 6 complete! $ZIP_FILE is in the file list on the left."
+  echo "✓ Step 7 complete! $ZIP_FILE is in the file list on the left."
   echo "  Right-click it and choose Download, then unzip it on your computer."
 fi
 
-# After step 6, so the banner is the last step output
+# After step 7, so the banner is the last step output
 if [ "$STEP" = all ]; then
   # Show completion banner using Rich
-  python3 modules/show_welcome.py --complete
+  python3 modules/show_welcome.py --complete "$OUTPUT_DIR" "$SCRIPT_NAME"
 
   echo ""
   echo "Your results are in: $OUTPUT_DIR/"
@@ -170,7 +206,8 @@ if [ "$STEP" = all ]; then
   echo "  consensus/   - Consensus sequences"
   echo "  alignment/   - Sequence alignment"
   echo "  blast/       - Species identification"
-  echo "  dna-barcoding-results.zip - all of it, to download"
+  echo "  tree/        - Tree of your samples and the known species"
+  echo "  $ZIP_FILE - all of it, to download"
   echo ""
 fi
 

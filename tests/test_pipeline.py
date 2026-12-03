@@ -5,12 +5,12 @@ Run in the Codespace from the repository root:
 
 The image has no pytest, so these use Python's own unittest (pytest also runs them).
 BLAST is not run here: it asks NCBI over the internet.
-Pass and pair counts are checked only after the first Codespace run confirms them.
 """
 
 import json
 import re
 import subprocess
+import time
 import unittest
 from pathlib import Path
 
@@ -30,11 +30,38 @@ def fasta_ids(path):
     ]
 
 
+def passed_samples(results):
+    """Samples with at least one read that passed QC: the samples that must have a sequence."""
+    qc = json.loads((results / "qc" / "qc_results.json").read_text())
+    return {re.match(r"(.+?)[FR](_|\.|$)", r["file"]).group(1) for r in qc if r["qc_status"] == "PASS"}
+
+
+def check_tree(test, results, r, started):
+    """The tree has one tip per sample with a passed read plus every reference sequence, and
+    this run drew it: a new tree.png, and support values on the rectangular picture."""
+    test.assertEqual(r.returncode, 0, f"tree failed:\n{r.stdout}\n{r.stderr}")
+    tree = (results / "tree" / "tree.treefile").read_text()
+    tips = set(re.findall(r"[(,]([^(),:;]+):", tree))
+    refs = fasta_ids(ROOT / "data" / "reference_sequences" / "socal_mosquitoes.fasta")
+    test.assertEqual(len(refs), 46)
+    test.assertEqual(tips, passed_samples(results) | set(refs))
+    test.assertTrue((results / "tree" / "tree_report.html").is_file())
+    png = results / "tree" / "tree.png"
+    test.assertGreater(png.stat().st_size, 0)
+    test.assertGreaterEqual(png.stat().st_mtime, started, "tree.png is from an earlier run")
+    supports = re.findall(r"\)(\d+(?:\.\d+)?):", tree)
+    svg = (results / "tree" / "tree_rectangular.svg").read_text()
+    test.assertEqual(svg.count("<text"), len(tips) + len(supports), "support values missing from the picture")
+    red = set(re.findall(r'<text[^>]*fill:rgb\(100\.0%,42\.0%,42\.0%\)[^>]*>([^<]+)</text>', svg))
+    test.assertEqual(red, passed_samples(results), "class samples (and only they) are drawn in red")
+
+
 class TestPipeline(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.runs = {}
-        for step in ("qc", "frame", "consensus", "align"):
+        cls.started = time.time()
+        for step in ("qc", "frame", "consensus", "align", "tree"):
             cls.runs[step] = run("./run-analysis.sh", step)
 
     def check_ok(self, step):
@@ -61,19 +88,22 @@ class TestPipeline(unittest.TestCase):
             self.assertEqual(set(e["stops"]), {"1", "2", "3"})
 
     def test_consensus(self):
+        """Every sample with at least one read that passed QC has a sequence (merged or single)."""
         self.check_ok("consensus")
         self.assertTrue((RESULTS / "consensus" / "consensus_report.html").is_file())
         ids = fasta_ids(RESULTS / "consensus" / "consensus_sequences.fasta")
-        passed = fasta_ids(RESULTS / "qc" / "passed_sequences.fasta")
-        both = {
-            s
-            for s in {p.split("_")[0][:-1] for p in passed}
-            if any(p.startswith(s + "F_") for p in passed)
-            and any(p.startswith(s + "R_") for p in passed)
-        }
-        self.assertEqual(sorted(ids), sorted(both))
+        self.assertEqual(sorted(ids), sorted(passed_samples(RESULTS)))
         for i in ids:
             self.assertRegex(i, r"^SMP\d{2}$")
+
+    def test_class_read_outcome(self):
+        """Last year's reads: 12 of 30 pass; four pairs merge, four samples have one read."""
+        results = json.loads((RESULTS / "qc" / "qc_results.json").read_text())
+        self.assertEqual(sum(r["qc_status"] == "PASS" for r in results), 12)
+        self.assertEqual(
+            sorted(passed_samples(RESULTS)),
+            ["SMP02", "SMP03", "SMP04", "SMP06", "SMP10", "SMP13", "SMP14", "SMP15"],
+        )
 
     def test_align(self):
         self.check_ok("align")
@@ -91,6 +121,66 @@ class TestPipeline(unittest.TestCase):
             if s.strip()
         }
         self.assertEqual(len(lengths), 1, "aligned sequences differ in length")
+
+    def test_tree(self):
+        check_tree(self, RESULTS, self.runs["tree"], self.started)
+
+
+RESULTS_FALL = ROOT / "results_fall_2026"
+
+
+def snapshot(folder):
+    """Every file under a folder with its size and change time."""
+    return {
+        p.relative_to(folder).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns)
+        for p in folder.rglob("*")
+        if p.is_file()
+    } if folder.is_dir() else {}
+
+
+class TestFall2026(unittest.TestCase):
+    """./lab10-analysis.sh on the fall 2026 reads, in results_fall_2026/ only."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.before = snapshot(RESULTS)
+        cls.runs = {}
+        cls.started = time.time()
+        for step in ("qc", "frame", "consensus", "align", "tree"):
+            cls.runs[step] = run("./lab10-analysis.sh", step)
+        cls.after = snapshot(RESULTS)
+
+    def check_ok(self, step):
+        r = self.runs[step]
+        self.assertEqual(r.returncode, 0, f"{step} failed:\n{r.stdout}\n{r.stderr}")
+
+    def test_qc(self):
+        self.check_ok("qc")
+        results = json.loads((RESULTS_FALL / "qc" / "qc_results.json").read_text())
+        self.assertEqual(len(results), 74)
+        samples = json.loads((RESULTS_FALL / "qc" / "qc_samples.json").read_text())
+        self.assertEqual(len(samples), 37)
+
+    def test_consensus(self):
+        self.check_ok("frame")
+        self.check_ok("consensus")
+        fasta = (RESULTS_FALL / "consensus" / "consensus_sequences.fasta").read_text()
+        ids = fasta_ids(RESULTS_FALL / "consensus" / "consensus_sequences.fasta")
+        self.assertEqual(sorted(ids), sorted(passed_samples(RESULTS_FALL)))
+        self.assertIn(">CZ1 single read (reverse)", fasta)
+
+    def test_align(self):
+        self.check_ok("align")
+        aligned = fasta_ids(RESULTS_FALL / "alignment" / "aligned_sequences.fasta")
+        cons = fasta_ids(RESULTS_FALL / "consensus" / "consensus_sequences.fasta")
+        refs = fasta_ids(ROOT / "data" / "reference_sequences" / "socal_mosquitoes.fasta")
+        self.assertEqual(len(aligned), len(cons) + len(refs))
+
+    def test_tree(self):
+        check_tree(self, RESULTS_FALL, self.runs["tree"], self.started)
+
+    def test_class_results_untouched(self):
+        self.assertEqual(self.before, self.after)
 
 
 if __name__ == "__main__":
