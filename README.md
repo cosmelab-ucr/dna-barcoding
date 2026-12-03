@@ -321,10 +321,19 @@ If you run a step too early, it tells you which step to run first, for example: 
 
 This fall's class reads are in `data/fall_2026/`: 74 reads, a forward and a reverse read for each of 37 samples. Some samples are mosquitoes, amplified with the Hoque primers (AU-COI-F and AU-COI-R); the others are different insects, amplified with the Folmer primers (LCO1490 and HCO2198). `data/fall_2026/primers.tsv` says which pair each sample used, and step 1 cuts each read at its own pair's primer.
 
-```bash
-./lab10-analysis.sh           # all seven steps
-./lab10-analysis.sh qc        # or one step at a time, as in the table above
-```
+Run the steps in order, one command each:
+
+| Step | Command | What it does | Results |
+|------|---------|--------------|---------|
+| 1 | `./lab10-analysis.sh qc` | Checks each trace and cuts off the primers | `results_fall_2026/qc/` |
+| 2 | `./lab10-analysis.sh frame` | Checks the reading frame and stop codons | `results_fall_2026/frame/` |
+| 3 | `./lab10-analysis.sh consensus` | Joins forward and reverse into one sequence | `results_fall_2026/consensus/` |
+| 4 | `./lab10-analysis.sh align` | Lines up your sequences with known species | `results_fall_2026/alignment/` |
+| 5 | `./lab10-analysis.sh blast` | Finds the closest species at NCBI | `results_fall_2026/blast/` |
+| 6 | `./lab10-analysis.sh tree` | Builds the tree | `results_fall_2026/tree/` |
+| 7 | `./lab10-analysis.sh zip` | Packs all results into one file | `dna-barcoding-results-fall2026.zip` |
+
+`./lab10-analysis.sh` with no step name runs all seven in a row.
 
 Your results go to `results_fall_2026/`, so last year's results in `results/` stay as they are.
 
