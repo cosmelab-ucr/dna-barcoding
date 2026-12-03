@@ -4,6 +4,7 @@ Species Identification using BLAST
 Queries sequences against NCBI GenBank database
 """
 
+import contextlib
 import hashlib
 import html as html_lib
 import os
@@ -614,7 +615,17 @@ def run_blast_step(input_fasta, output_dir):
             f"[bold cyan]━━━ Sequence {i}/{total}: {seq_id} ━━━[/]",
             f"━━━ Sequence {i}/{total}: {seq_id} ━━━",
         )
-        result = blast_sequence(str(record.seq), seq_id, output_dir, label)
+        # Spinner while NCBI works, as in Lab 9, so students can see the search is running
+        if RICH_AVAILABLE and console:
+            waiting = console.status(
+                f"[bold purple]BLASTing {seq_id}...[/] [dim](this can take a minute or more)[/]",
+                spinner="dots",
+            )
+        else:
+            print(f"  BLASTing {seq_id}... (this can take a minute or more)", flush=True)
+            waiting = contextlib.nullcontext()
+        with waiting:
+            result = blast_sequence(str(record.seq), seq_id, output_dir, label)
         results.append(result)
         elapsed = result.get("elapsed_time", 0)
         if result["status"] == "ERROR":
